@@ -1,6 +1,6 @@
-> **BAS-3 修订 / 用户 t372–t374 / 2026-11-23**：唯一交付根 `L:\00Dev\bgxiong-00-release` 下必须直接平级 `dev-项目名`、`release-项目名`、`cdn-项目名`、`deploy-项目名`，不再有编号分类/主机名/client/ai-story导航外壳。进入项目目录就选/拖成品；包内模块/平台结构照旧，CDN实际对象键不变。按本仓 RELEASE_OUTPUTS.md；同项目/用途/类型/平台/渠道只保留有版本/构建证据的最新完整成品，核验后删旧版，不按复制mtime判断；运行安装目录、源码、配置、缓存不迁移。
+> **BAS-3 修订 / 用户 t372–t374 / 2026-11-23**：以仓库根为基准，唯一交付根 `../bgxiong-00-release` 下必须直接平级 `dev-项目名`、`release-项目名`、`cdn-项目名`、`deploy-项目名`，不再有编号分类/主机名/client/ai-story导航外壳。进入项目目录就选/拖成品；包内模块/平台结构照旧，CDN实际对象键不变。按本仓 RELEASE_OUTPUTS.md；同项目/用途/类型/平台/渠道只保留有版本/构建证据的最新完整成品，核验后删旧版，不按复制mtime判断；运行安装目录、源码、配置、缓存不迁移。
 
-> 团队构建/发布/开发测试成品归集规范（2026-11-23）：见 [RELEASE_OUTPUTS.md](RELEASE_OUTPUTS.md)。唯一交付根为 `L:/00Dev/bgxiong-00-release`；这是团队开发交付约束，不改变外部用户安装/运行布局。
+> 团队构建/发布/开发测试成品归集规范（2026-11-23）：见 [RELEASE_OUTPUTS.md](RELEASE_OUTPUTS.md)。唯一交付根为 `../bgxiong-00-release`；这是团队开发交付约束，不改变外部用户安装/运行布局。
 
 # 比格熊-any2text
 
@@ -34,6 +34,6 @@ Any2Text 随比格熊一起安装，从比格熊左侧「外挂」启动。组�
 
 开发启动使用 `npm ci` 后运行 `npm run desktop -- dev`。比格熊的 `scripts/build-installer-full.ps1` 默认从同级 `bgxiong-any2text` 源码构建并校验组件，也可通过 `-Any2TextArtifactDirectory` 使用已构建的组件和摘要清单。正式发行物只有比格熊安装器，安装时申请管理员授权并允许选择目录。模型和运行时资源经比格熊自己的安装入口供应。
 
-开发版主程序左侧“外挂”也按 EXE 同目录启动。已有 `artifacts/joint` 组件时，运行 `powershell -ExecutionPolicy Bypass -File scripts/deploy-dev-component.ps1`，校验后部署到同级主仓的 `src-tauri/target/debug/`，无需安装联合包或重新编译主程序。自定义开发输出位置用 `-HostExecutable` 指定完整主程序 EXE 路径。此命令复用已有组件，不代表重新构建最新源码；组件代码修改后先重新构建。不同摘要的已部署组件会明确报错，需关闭并保全旧文件后替换。若主程序启动时尚未启用 Any2Text Bridge 能力，保存工作并重启主程序后再连接。排错与验证见[开发版外挂入口修复记录](docs/plans/20261113-FIX-开发版外挂入口缺少组件.md)。
+开发版主程序左侧“外挂”也按 EXE 同目录启动。已有 `../bgxiong-00-release/dev-bgxiong-any2text` 组件时，运行 `powershell -ExecutionPolicy Bypass -File scripts/deploy-dev-component.ps1`，校验后部署到 `../bgxiong-00-release/dev-bgxiong-ai-story/debug/`，无需安装联合包或重新编译主程序。自定义开发输出位置用 `-HostExecutable` 指定完整主程序 EXE 路径。此命令复用已有组件，不代表重新构建最新源码；组件代码修改后先重新构建。不同摘要的已部署组件会明确报错，需关闭并保全旧文件后替换。若主程序启动时尚未启用 Any2Text Bridge 能力，保存工作并重启主程序后再连接。排错与验证见[开发版外挂入口修复记录](docs/plans/20261113-FIX-开发版外挂入口缺少组件.md)。
 
 后续修改沿同一 PLAN、UI 规范及 SVG/HTML 原位修订，并刷新对应预览。

@@ -1,4 +1,4 @@
-param([string] $OutputDirectory = 'L:/00Dev/bgxiong-00-release/dev-bgxiong-any2text')
+param([string] $OutputDirectory = (Join-Path $PSScriptRoot '../../bgxiong-00-release/dev-bgxiong-any2text'))
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

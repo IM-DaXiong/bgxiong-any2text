@@ -1,7 +1,7 @@
 # Deploy an existing packaged companion beside a development host; no build.
 param(
-    [string]$ArtifactDirectory = 'L:/00Dev/bgxiong-00-release/dev-bgxiong-any2text',
-    [string]$HostExecutable = (Join-Path $PSScriptRoot '../../bgxiong-ai-story/src-tauri/target/debug/bgxiong-ai-story-tauri.exe')
+    [string]$ArtifactDirectory = (Join-Path $PSScriptRoot '../../bgxiong-00-release/dev-bgxiong-any2text'),
+    [string]$HostExecutable = (Join-Path $PSScriptRoot '../../bgxiong-00-release/dev-bgxiong-ai-story/debug/bgxiong-ai-story-tauri.exe')
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
