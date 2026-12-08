@@ -4,6 +4,8 @@
 
 # 比格熊-any2text
 
+比格熊官网 [www.bgxiong.com](https://www.bgxiong.com)｜微信公众号：天途影像｜[比格熊开发治理 Skill](https://www.bgxiong.com/goods/9p65SRB2Sl)
+
 随比格熊一起发布的创作辅助客户端。通过可替换服务接口调用比格熊识别与文本整理，不维护第二套 ASR。首版目标覆盖 1～2 小时媒体；取回的原文、校订和稿件由客户端保存，停用或更换提供方后仍可编辑导出。
 
 当前已实现 T00～T06。资源机的短样本、十分钟吞吐、两小时冷重启、真实桌面导出和联合安装记录见开发计划 §5.1。计划与设计基线为 v0.4，原型使用演示数据。
@@ -37,3 +39,7 @@ Any2Text 随比格熊一起安装，从比格熊左侧「外挂」启动。组�
 开发版主程序左侧“外挂”也按 EXE 同目录启动。已有 `../bgxiong-00-release/dev-bgxiong-any2text` 组件时，运行 `powershell -ExecutionPolicy Bypass -File scripts/deploy-dev-component.ps1`，校验后部署到 `../bgxiong-00-release/dev-bgxiong-ai-story/debug/`，无需安装联合包或重新编译主程序。自定义开发输出位置用 `-HostExecutable` 指定完整主程序 EXE 路径。此命令复用已有组件，不代表重新构建最新源码；组件代码修改后先重新构建。不同摘要的已部署组件会明确报错，需关闭并保全旧文件后替换。若主程序启动时尚未启用 Any2Text Bridge 能力，保存工作并重启主程序后再连接。排错与验证见[开发版外挂入口修复记录](docs/plans/20261113-FIX-开发版外挂入口缺少组件.md)。
 
 后续修改沿同一 PLAN、UI 规范及 SVG/HTML 原位修订，并刷新对应预览。
+
+## 关于比格熊
+
+比格熊官网 [www.bgxiong.com](https://www.bgxiong.com)｜微信公众号：天途影像｜[比格熊开发治理 Skill](https://www.bgxiong.com/goods/9p65SRB2Sl)
