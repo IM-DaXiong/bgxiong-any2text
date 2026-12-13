@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Any2Text · 字幕校对交互样稿</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#223148;font:14px/1.65 "Microsoft YaHei UI",sans-serif;display:flex;flex-direction:column;height:100dvh}
+header,footer,nav,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer{background:white;padding:14px 20px;border-bottom:1px solid #dee4eb}
+b{font-size:17px}small,time{color:#596b80;font-size:13px}time{font-variant-numeric:tabular-nums}
+.push{margin-left:auto}main{display:grid;grid-template-columns:36% 1fr;gap:14px;padding:16px;min-height:0;flex:1}
+section,article{background:white;border-radius:12px;border:1px solid #dce3ec;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+nav{padding:14px 16px;border-bottom:1px solid #e4e9ef}
+button{font:inherit;cursor:pointer;border:1px solid #d5dee9;background:white;color:inherit;border-radius:7px;padding:5px 12px;min-height:34px}
+button:hover,.on{background:#eaf1ff;color:#204fb3}button:disabled{opacity:.45;cursor:default}
+.primary{background:#275ad2;color:white;border-color:transparent;font-weight:600;padding-inline:20px}.primary:hover{background:#1743ad;color:white}
+.scroll{min-height:0;overflow:auto;flex:1}.item{width:100%;border:0;text-align:left;padding:14px 18px;border-bottom:1px solid #edf0f4;border-radius:0}
+.pad{padding:18px}.tools{gap:5px;margin:14px 0 8px}.tools button{font-size:13px;padding:4px 8px}
+textarea{width:100%;font-family:inherit;font-size:17px;line-height:1.85;padding:14px;border:0;resize:vertical;min-height:100px;color:inherit}
+.field{border:1px solid #b7c7dc;border-radius:8px;overflow:hidden;margin-bottom:18px}.field .bar{padding:6px 10px;background:#f6f8fb;gap:5px}.field button{height:28px;min-height:28px;width:28px;padding:0}
+footer{border-top:1px solid #dee4eb;justify-content:center;gap:12px;padding:16px}
+dialog{position:fixed;margin:0;inset:10%;width:80%;height:80%;max-width:none;max-height:none;border:0;padding:0;border-radius:14px;color:inherit;box-shadow:0 20px 80px #16244345;container-type:inline-size}
+dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#10223d70}dialog header{cursor:move;touch-action:none}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:15px;border-bottom:1px solid #e1e6ed;overflow-wrap:anywhere;white-space:pre-wrap}
+.new{background:#eff8f5;color:#11644f;padding:8px;border-radius:6px}
+em{font-style:normal;color:#985006;background:#fff3da;border-radius:5px;padding:3px 8px}
+input{width:100%;accent-color:#275ad2}.edge{position:absolute;touch-action:none}summary{cursor:pointer}
+@container(max-width:590px){.pair{grid-template-columns:1fr;gap:6px}}
+@media(max-width:740px){main{grid-template-columns:1fr;grid-template-rows:27% 1fr;padding:6px;gap:6px}header,nav,footer{padding:8px;gap:5px}.wide{display:none}button{padding:4px 7px}}
+</style>
+<header><b>Any2Text</b>　字幕校对 <small class="wide">／　海岸访谈.wav</small><small class="push">交互样稿 · 模拟数据</small><button onclick="location.reload()">重新体验</button></header>
+<main><section><nav><b>字幕</b><small id="count"></small><time class="push">00:00 / 03:12</time></nav><div class="scroll" id="list"></div></section>
+<article><nav><b>校订</b><small id="version"></small><span class="push" id="status"></span></nav>
+<div class="scroll pad"><div class="bar"><strong id="current"></strong><time id="stamp"></time></div>
+<div class="bar tools"><button onclick="insert()">插入换行</button><button onclick="splitRow()">在光标处拆段</button><button onclick="merge(-1)">合并上段</button><button onclick="merge(1)">合并下段</button><button onclick="undo()">撤销</button></div>
+<div class="field"><textarea id="edit" rows="5" aria-label="当前字幕"></textarea><div class="bar"><button aria-label="减小字号" onclick="zoom(-1)">−</button><small id="size">17</small><button aria-label="增大字号" onclick="zoom(1)">＋</button><small class="push" id="chars"></small></div></div>
+<details open><summary>识别原文</summary><p id="raw"></p></details></div>
+<footer id="actions"></footer></article></main>
+<dialog id="box"><header id="grip"><b id="titleText"></b><button class="push" aria-label="关闭" onclick="closeBox()">✕</button></header><nav id="info"></nav><div class="scroll" id="bodyText"></div><footer id="foot"></footer></dialog>
+<script>
+const $=s=>document.getElementById(s)
+const lines=['我们第一次来到这座渔港的时候，天还没有亮。沿着防波堤往前走，远处的海面上已经有几艘满载鱼虾的小船陆续回来了。','码头上有人在收网，也有人在等今天的第一班渡轮。','我问船长，为什么每天都要赶在日出之前出海？他笑了笑，指着远处那片正在慢慢退去的潮水。','风从海面吹过来，录音里全是海鸥的声音。']
+let rows=Array.from({length:24},(_,i)=>({text:lines[i%4],id:i})),at=0,dirty=false,rev=0,hist=[],mode='',idx=0,groups=[],points={},pending=false
+const esc=t=>t.replaceAll('&','&amp;').replaceAll('<','&lt;'),clock=n=>new Date(n*1000).toISOString().slice(11,19)
+function snapshot(){hist.push(structuredClone({rows,at,dirty}))}
+function undo(){if(hist.length){let h=hist.pop();rows=h.rows;at=h.at;dirty=h.dirty;draw()}}
+function draw(){
+ $('count').textContent=rows.length+' 段'
+ $('list').innerHTML=rows.map((r,i)=>'<button class="item '+(at===i?'on':'')+'" onclick="at='+i+';draw()"><time>'+clock(r.id*8)+'</time> '+(r.wait?'<em>待复核</em>':'')+'<br>'+esc(r.text)+'</button>').join('')
+ $('current').textContent='第 '+(at+1)+' 段'
+ $('stamp').textContent=clock(rows[at].id*8)
+ $('edit').value=rows[at].text
+ $('raw').textContent=lines[rows[at].id%4]
+ controls()
+}
+function controls(){
+ groups=[...new Set(rows.filter(r=>r.wait).map(r=>r.id))]
+ $('chars').textContent=$('edit').value.length+' 字'
+ $('version').textContent=rev?'校订版 '+rev:'识别原文'
+ $('status').innerHTML=(dirty?'未保存':rev?'已保存':'识别完成')+(groups.length?'　<em>'+groups.length+' 组时间待复核</em>':'')
+ let next=groups.length?'review':dirty?'save':rev?'export':'preview'
+ $('actions').innerHTML=Object.entries({preview:'预览自动分段',review:'复核时间',save:'保存校订',write:'整理成稿',export:'导出'}).map(([k,v])=>k==='review'&&!groups.length?'':'<button class="'+(k===next?'primary':'')+'" '+((k==='save'&&!dirty||k==='write'&&(dirty||groups.length))?'disabled':'')+' onclick="run(\''+k+'\')">'+v+'</button>').join('')
+}
+$('edit').oninput=()=>{snapshot();rows[at].text=$('edit').value;dirty=true;controls();$('list').children[at].lastChild.textContent=$('edit').value}
+function zoom(d){let n=Math.min(32,Math.max(12,+$('size').textContent+d));$('size').textContent=n;$('edit').style.fontSize=n+'px'}
+function insert(){let e=$('edit');e.setRangeText('\n',e.selectionStart,e.selectionEnd,'end');e.oninput();e.focus()}
+function splitRow(){let r=rows[at],n=$('edit').selectionStart;if(!n||n===r.text.length){$('stamp').textContent='请把光标放在段落中间';$('edit').focus();return}snapshot();r.wait=true;rows.splice(at+1,0,{...r,text:r.text.slice(n)});r.text=r.text.slice(0,n);dirty=true;draw()}
+function merge(d){let i=Math.min(at,at+d);if(i<0||i+1>=rows.length)return;snapshot();rows[i].text+=rows.splice(i+1,1)[0].text;at=i;dirty=true;draw()}
+let suggested
+function run(k){
+ if(k==='save'){dirty=false;rev++;hist=[];draw();return}
+ mode=k;idx=0;points={};pending=false
+ Object.assign($('box').style,{left:'10%',top:'10%',width:'80%',height:'80%'})
+ $('box').showModal();render()
+}
+function render(){
+ let content='',note='',title='',label='返回校订'
+ if(mode==='preview'){
+ title='自动分段预览'
+ suggested=rows.flatMap(r=>{
+ let n=r.text.indexOf('。')+1,cut=!r.wait&&r.text.length>=45&&n>0&&n<r.text.length
+ let parts=cut?[r.text.slice(0,n),r.text.slice(n)]:[r.text]
+ content+='<div class="pair"><div><small>原分段　'+clock(r.id*8)+'</small><br>'+esc(r.text)+'</div><div class="'+(cut?'new':'')+'"><small>'+(cut?'建议拆分 · 时间待复核':'保持原样')+'</small><br>'+parts.map(esc).join('<br>')+'</div></div>'
+ return cut?parts.map(text=>({...r,text,wait:true})):[r]
+ })
+ let diff=suggested.length-rows.length
+ note=rows.length+' 段 → '+suggested.length+' 段　新增 '+diff+' 组时间待复核';label=diff?'应用分段':'无需调整'
+ }else if(mode==='review'){
+ title='复核字幕时间'
+ let id=groups[idx],p=points[id]??4
+ note='<button onclick="idx--;render()" '+(!idx?'disabled':'')+'>上一组</button> 第 '+(idx+1)+' / '+groups.length+' 组　'+clock(id*8)+' 至 '+clock(id*8+8)
+ content='<div class="pad"><small>前段</small><h3>'+esc(rows.find(r=>r.id===id).text)+'</h3><time id="point">分界　'+clock(id*8+p)+'</time><input aria-label="分界" type="range" min="1" max="7" value="'+p+'" oninput="pending=true;points['+id+']=+this.value;$(\'point\').textContent=\'分界　\'+clock('+id*8+' + +this.value)"><small>后段</small><h3>'+esc(rows.filter(r=>r.id===id).slice(1).map(r=>r.text).join(' '))+'</h3></div>'
+ label=idx+1===groups.length?'确认全部时间':'认可并下一组'
+ }else{title=mode==='write'?'整理成稿':'导出交付';note='已到达样稿终点';content='<p class="pad">实际操作将在对应页面继续。</p>'}
+ $('titleText').textContent=title;$('info').innerHTML=note;$('bodyText').innerHTML=content;$('bodyText').scrollTop=0
+ $('foot').innerHTML='<button onclick="closeBox()">取消</button><button class="primary" onclick="accept()">'+label+'</button>'
+ $('foot').lastChild.focus()
+}
+function accept(){
+ if(mode==='review'&&idx+1<groups.length){pending=true;idx++;render();return}
+ if(mode==='preview'&&suggested.length!==rows.length){snapshot();rows=suggested;dirty=true}
+ if(mode==='review'){snapshot();rows.forEach(r=>r.wait=false);dirty=true}
+ $('box').close();draw()
+}
+function closeBox(){if(!pending||confirm('放弃本次复核进度？'))$('box').close()}
+const box=$('box')
+box.oncancel=e=>{e.preventDefault();closeBox()}
+box.onpointerdown=e=>{if(e.target===box&&(e.clientX<box.offsetLeft||e.clientX>box.offsetLeft+box.offsetWidth||e.clientY<box.offsetTop||e.clientY>box.offsetTop+box.offsetHeight))closeBox()}
+function drag(el,d){
+ el.onpointerdown=e=>{
+ if(e.target.closest('button'))return
+ el.setPointerCapture(e.pointerId)
+ let {left:l,top:t,right:r,bottom:b}=box.getBoundingClientRect()
+ el.onpointermove=f=>{
+ let x=f.clientX-e.clientX,y=f.clientY-e.clientY,W=innerWidth-6,H=innerHeight-6,w=Math.min(400,W-6),h=Math.min(310,H-6)
+ let L=d.includes('w')?Math.max(6,Math.min(l+x,r-w)):l,T=d.includes('n')?Math.max(6,Math.min(t+y,b-h)):t
+ let R=d.includes('e')?Math.min(W,Math.max(r+x,l+w)):r,B=d.includes('s')?Math.min(H,Math.max(b+y,t+h)):b
+ if(!d){L=Math.max(6,Math.min(l+x,W-r+l));T=Math.max(6,Math.min(t+y,H-b+t));R=L+r-l;B=T+b-t}
+ Object.assign(box.style,{left:L+'px',top:T+'px',width:R-L+'px',height:B-T+'px'})
+ };el.onlostpointercapture=()=>el.onpointermove=null
+ }}
+drag($('grip'),'')
+for(let d of ['n','s','w','e','nw','ne','sw','se']){
+ let el=document.createElement('div');el.className='edge';box.append(el)
+ el.style.cssText='cursor:'+d+'-resize;'+(d.includes('n')?'top:0;':d.includes('s')?'bottom:0;':'top:0;bottom:0;')+(d.includes('w')?'left:0;':d.includes('e')?'right:0;':'left:0;right:0;')+(/[we]/.test(d)?'width:8px;':'')+(/[ns]/.test(d)?'height:8px;':'')
+ if(d.length===2)el.style.width=el.style.height='18px';drag(el,d)
+}
+window.onresize=()=>Object.assign(box.style,{left:'10%',top:'10%',width:'80%',height:'80%'})
+draw()
+</script></html>
