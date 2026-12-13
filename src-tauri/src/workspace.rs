@@ -37,14 +37,27 @@ pub struct LocalJob {
     pub source_revision: Option<Uuid>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CorrectionReport {
+    pub full: bool,
+    pub aligned: usize,
+    pub retained: Vec<String>,
+    pub protected: Vec<String>,
+    pub changed: Vec<String>,
+    pub source: Uuid,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
+    pub report: Option<CorrectionReport>,
     pub entries: Vec<Entry>,
     pub review_groups: Vec<ReviewGroup>,
     pub revision: Uuid,
     pub original: Uuid,
     pub segments: Vec<Segment>,
+    pub units: Vec<serde_json::Value>,
     pub waveform_peaks: Vec<f32>,
 }
 
@@ -108,7 +121,7 @@ fn read_file<T: DeserializeOwned>(path: &Path) -> AppResult<T> {
     serde_json::from_reader(std::io::BufReader::new(file)).map_err(|_| "本地成果文件损坏".into())
 }
 
-fn verify_file(path: &Path, expected_bytes: u64, expected_sha256: &str) -> AppResult<()> {
+pub(crate) fn verify_file(path: &Path, expected_bytes: u64, expected_sha256: &str) -> AppResult<()> {
     let mut file = std::fs::File::open(path).map_err(|_| "成果文件缺失".to_string())?;
     let mut hash = Sha256::new();
     let size = std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
@@ -148,6 +161,7 @@ impl Workspace {
             CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS revisions (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL, parent TEXT, source TEXT);
+            CREATE TABLE IF NOT EXISTS correction_reports (revision TEXT PRIMARY KEY REFERENCES revisions(id) ON DELETE CASCADE, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS job_file_cleanup (project TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(project,revision));"
         ).map_err(|e| e.to_string())?;
@@ -378,7 +392,7 @@ impl Workspace {
             let mut revisions = HashSet::new();
             let mut candidates = HashSet::new();
             let mut jobs = vec![id];
-            if let Some(result) = job.document {
+            if let Some(result) = job.document.filter(|_| job.request.operation["kind"] != "subtitleCorrect") {
                 let mut query = tx.prepare("SELECT id,kind,parent,source FROM revisions WHERE project=?1 ORDER BY rowid DESC").map_err(|e| e.to_string())?;
                 let rows = query.query_map([&project], |row| Ok((
                     row.get::<_, String>(0)?, row.get::<_, String>(1)?,
@@ -890,12 +904,17 @@ impl Workspace {
                 }
             }
         }
+        let report = self.database()?.query_row("SELECT body FROM correction_reports WHERE revision=?1",
+            [revision.to_string()], |row|row.get::<_,String>(0)).optional().map_err(|e|e.to_string())?
+            .map(|body|decode(&body)).transpose()?;
         Ok(Document {
+            report,
             revision,
             original,
             segments: entries.iter().filter_map(Entry::timed).collect(),
             entries,
             review_groups,
+            units: if transcript.timing_quality == "unitTimed" { transcript.units } else { vec![] },
             waveform_peaks: transcript.waveform_peaks,
         })
     }
@@ -925,6 +944,10 @@ impl Workspace {
     pub fn save_subtitle_revision(
         &self, id: Uuid, expected: Uuid, correction: Correction,
     ) -> AppResult<Document> {
+        self.commit_subtitles(id, expected, correction, None, None)
+    }
+
+    pub fn commit_subtitles(&self, id: Uuid, expected: Uuid, correction: Correction, request: Option<Uuid>, report: Option<CorrectionReport>) -> AppResult<Document> {
         let document = self.document(id, false)?;
         if document.revision != expected {
             return Err("文稿版本已改变，请重新载入".into());
@@ -939,15 +962,31 @@ impl Workspace {
                 return Err(format!("第 {} 条字幕为空或超出长度限制", index + 1));
             }
         }
-        let revision = Uuid::new_v4();
-        let path = self.directory(id).join(format!("{revision}.json"));
-        atomic_write(&path, encode(&correction)?.as_bytes())?;
         let mut db = self.database()?;
         let tx = db.transaction().map_err(|e| e.to_string())?;
         let mut project = Self::load_project(&tx, id)?;
         if project.correction.or(project.original) != Some(expected) {
             return Err("文稿版本已改变，请重新载入".into());
         }
+        let unchanged = encode(&document.entries)? == encode(&correction.entries)?
+            && encode(&document.review_groups)? == encode(&correction.review_groups)?;
+        let revision = if unchanged { expected } else { Uuid::new_v4() };
+        if let Some(key) = request {
+            let mut job = Self::load_job(&tx, key)?;
+            if job.project_id != id || job.source_revision != Some(expected) || job.document.is_some()
+                || job.request.operation["kind"] != "subtitleCorrect"
+                || !job.remote.as_ref().is_some_and(|remote| remote.status == "resultReady") {
+                return Err("校订任务已处理或来源不符".into());
+            }
+            job.document = Some(revision);
+            tx.execute("UPDATE jobs SET body=?2 WHERE id=?1", params![key.to_string(), encode(&job)?])
+                .map_err(|e| e.to_string())?;
+        }
+        if unchanged {
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok(document);
+        }
+        let path = self.directory(id).join(format!("{revision}.json"));
         tx.execute("INSERT INTO revisions(id, project, kind, parent, source) VALUES(?1,?2,'correction',?3,?4)",
             params![revision.to_string(), id.to_string(), expected.to_string(),document.original.to_string()]).map_err(|e| e.to_string())?;
         project.correction = Some(revision);
@@ -956,13 +995,23 @@ impl Workspace {
             params![id.to_string(), encode(&project)?],
         )
         .map_err(|e| e.to_string())?;
+        if let Some(info) = &report {
+            if info.source != expected || (info.full && !correction.review_groups.is_empty()) {
+                return Err("自动校订报告与当前字幕不符".into());
+            }
+            tx.execute("INSERT INTO correction_reports VALUES(?1,?2)",params![revision.to_string(),encode(info)?])
+                .map_err(|e| e.to_string())?;
+        }
+        atomic_write(&path, encode(&correction)?.as_bytes())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(Document {
+            report,
             revision,
             original: document.original,
             segments: correction.entries.iter().filter_map(Entry::timed).collect(),
             entries: correction.entries,
             review_groups: correction.review_groups,
+            units: document.units,
             waveform_peaks: document.waveform_peaks,
         })
     }

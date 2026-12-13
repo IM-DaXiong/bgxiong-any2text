@@ -6,7 +6,8 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { api, type Candidate, type Capabilities, type Document, type DocumentRevision, type ImportProgress, type LocalJob, type Project } from './api/any2text';
 import { isThemeId, themeIds, themeMeta, useAppearance } from './theme';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Btn, NativeDialog, UiRangeSlider } from './uiChrome';
+import { SubtitleDialog } from './subtitles/SubtitleDialog';
+import { Btn, NativeDialog, UiChromeTextarea, standaloneRichPlainHost, UiRangeSlider } from './uiChrome';
 import { SubtitleReviewWorkspace } from './subtitles/SubtitleReviewWorkspace';
 import { entryRange, fromDocument } from './subtitles/subtitleDraft';
 import { useSubtitleBindings } from './subtitles/useSubtitleShortcuts';
@@ -93,7 +94,7 @@ function App() {
   const needsAsrSetup = attached && (
     (chosen && (!chosen.installed || chosen.issues.some(issue =>
       issue === 'asr.modelUnavailable' || issue === 'asr.runtimeNotVerified'))) ||
-    !capabilities.models.some(model => model.installed && !model.issues.length && model.timings.includes('segmentTimed'))
+    !capabilities.models.some(model => model.installed && !model.issues.length && model.timings.some(t => t === 'segmentTimed' || t === 'unitTimed'))
   );
   const { appearance, setAppearance } = useAppearance(capabilities);
   const serviceMatches = attached && !!project && project.serviceId === capabilities.serviceId && project.providerId === capabilities.providerId;
@@ -165,7 +166,7 @@ function App() {
     setModelId(previous => {
       if (capabilities.models.some(model => model.id === previous)) return previous;
       const ready = capabilities.models.filter(model => model.installed && !model.issues.length &&
-        model.timings.includes('segmentTimed') && model.languages.includes(language));
+        model.timings.some(t => t === 'segmentTimed' || t === 'unitTimed') && model.languages.includes(language));
       return ready.find(model => model.id === 'asr-offline:qwen3_asr')?.id ??
         (ready.length === 1 ? ready[0].id : '');
     });
@@ -424,6 +425,93 @@ function App() {
     setEdited(previous.draft.entries === doc.entries && previous.draft.reviewGroups === doc.reviewGroups ? undefined : previous.draft);
     setActiveId(previous.activeId);
   };
+  const [phase, setPhase] = useState('');
+  const [checkedRevision, setCheckedRevision] = useState('');
+  const cancelAuto = useRef<AbortController | null>(null);
+  const cancelCorrection = () => {
+    if (!cancelAuto.current || cancelAuto.current.signal.aborted) return;
+    cancelAuto.current.abort();
+    setPhase('正在取消');
+  };
+  const automate = async (full: boolean, model: boolean, ready?: LocalJob) => {
+    const owner = ready?.projectId ?? projectId;
+    const controller = new AbortController();
+    const {signal} = controller;
+    cancelAuto.current = controller;
+    setPhase(model ? '校订文字与标点' : '核对分段与时间');
+    let job = ready;
+    try {
+      const source = ready ? await api.document(owner) : doc;
+      if (!source || dirty || draftDirty) throw new Error('请先保存当前编辑。');
+      let input = fromDocument(source);
+      const changed: string[] = [], protectedIds: string[] = [];
+      if (model) {
+        job ??= await api.correct(owner,source.revision,full);
+        const id = job.request.clientRequestId;
+        const deadline = Date.now() + 30*60_000;
+        while (!signal.aborted && job.remote?.status !== 'resultReady') {
+          if (['failed','cancelled','paused'].includes(job.remote?.status ?? '')) {
+            throw new Error(job.remote?.error?.message || '校订已停止，请查看任务队列。');
+          }
+          if (Date.now()>deadline) throw new Error('校订仍在后台运行，请到任务队列查看。');
+          await new Promise(resolve => setTimeout(resolve,1000));
+          job = await api.refresh(id);
+        }
+        if (signal.aborted) {
+          if (job.remote?.status !== 'resultReady') await api.control(id,'cancel');
+          return;
+        }
+        const texts = await api.corrected(id);
+        input = {...input, entries:input.entries.map((e,i) => {
+          if (e.text === texts[i]) return e;
+          // Never let the model replace numbers or expand a subtitle into prose.
+          const numbers = (v:string) => JSON.stringify(v.match(/\p{N}+/gu));
+          const spoken = (v:string) => v.replace(/[\p{P}\s]/gu,'');
+          const original = spoken(e.text), replacement = spoken(texts[i]);
+          if (numbers(e.text) !== numbers(texts[i]) || !replacement ||
+            Math.abs(original.length-replacement.length)>Math.floor(original.length/10)) {
+            protectedIds.push(e.id);
+            return e;
+          }
+          changed.push(e.id);
+          return {...e,text:texts[i]};
+        })};
+      }
+      if (signal.aborted) return;
+      setPhase('核对分段与时间');
+      const raw = ready ? await api.document(owner,true) : rawDoc;
+      const order = new Map(raw?.entries.map((e,i) => [e.id,i]));
+      if (signal.aborted) return;
+      const worker = new Worker(new URL('./subtitles/correct.worker.ts',import.meta.url),{type:'module'});
+      const output = await new Promise<{result:Correction;aligned:number;retained:number;retainedIds:string[]}>((resolve,reject) => {
+        signal.addEventListener('abort',() => reject(signal.reason),{once:true});
+        worker.onmessage = ({data}) => data.error ? reject(data.error) : resolve(data);
+        worker.onerror = () => reject('分段失败，请检查字幕。');
+        worker.postMessage({draft:input,order,units:source.units ?? [],full});
+      }).finally(() => worker.terminate());
+      if (signal.aborted) return;
+      cancelAuto.current = null;
+      setPhase('保存校订');
+      const saved = await api.commitAuto(owner,source.revision,output.result,{
+        source:source.revision, full, aligned:output.aligned, retained:output.retainedIds, protected:protectedIds, changed
+      },job?.request.clientRequestId);
+      setCheckedRevision(saved.revision);
+      if (owner === projectId) {
+        history.current = [];
+        setDoc(saved); setEdited(undefined); setActiveId(saved.entries[0]?.id ?? '');
+        setRevisions(await api.revisions(owner));
+      } else switchProject(owner);
+      await loadProjects();
+      setPage(2);
+      setNotice((saved.revision === source.revision ? '无需更改' : '校订已保存') +
+        ' · 改字与标点 '+changed.length+' 段 · 保留原文 '+protectedIds.length+' 段 · 对齐 '+output.aligned+' 组 · 保留原时间 '+output.retained+' 组');
+    } catch (reason) {
+      if (!signal.aborted || reason !== signal.reason) throw reason;
+    } finally {
+      cancelAuto.current = null; setPhase('');
+      if (model) await loadJobs();
+    }
+  };
   const persistSubtitle = async () => {
     if (!dirty || !doc || !draft) return;
     const saved = await api.saveSubtitleRevision(projectId, doc.revision, draft);
@@ -466,7 +554,7 @@ function App() {
   const peakBars = waveformDetail ? peaks : peaks.filter((_, index) => index % 4 === 0)
     .map((_, index) => Math.max(...peaks.slice(index * 4, index * 4 + 4)));
   const trackPosition = () => setPositionMs(Math.round((player.current?.currentTime ?? 0) * 1000));
-  const canSubmit = serviceMatches && chosen?.installed && !chosen.issues.length && chosen.timings.includes('segmentTimed') && chosen.languages.includes(language);
+  const canSubmit = serviceMatches && chosen?.installed && !chosen.issues.length && chosen.timings.some(t => t === 'segmentTimed' || t === 'unitTimed') && chosen.languages.includes(language);
 
   return <><WindowTitleBar onError={setError} onClose={requestWindowClose} /><div className={page === 2 ? 'shell subtitle-shell' : 'shell'}>
     <aside><nav aria-label="工作区导航">
@@ -546,7 +634,7 @@ function App() {
             const online = attached && capabilities?.serviceId === job.serviceId;
             const view = job.document ? '已保存到本工具' : !online && !terminal.has(status) ? '状态待核对' : statuses[status] ?? '受理状态待核对';
             const update = (op: string) => action(async () => { await api.control(id, op); await loadJobs(); });
-            return <article key={id} className="job stack"><div className="row spread"><strong>{projects.find(item => item.id === job.projectId)?.name ?? '本地项目'}</strong><span>{job.request.operation.kind === 'organize' ? '整理' : '转写'} · {view}</span></div>
+            return <article key={id} className="job stack"><div className="row spread"><strong>{projects.find(item => item.id === job.projectId)?.name ?? '本地项目'}</strong><span>{job.request.operation.kind === 'organize' ? '整理' : job.request.operation.kind === 'subtitleCorrect' ? '字幕校订' : '转写'} · {view}</span></div>
               {job.remote && <div className="row"><progress aria-label="服务已提交片段" max={Math.max(1, job.remote.durationMs)} value={job.remote.committedMs} /><span>{duration(job.remote.committedMs)} / {duration(job.remote.durationMs)}</span></div>}
               {job.remote?.error && <p className="muted">{job.remote.error.message}</p>}
               <div className="row">
@@ -559,7 +647,8 @@ function App() {
                   switchProject(job.projectId); setPage(0);
                 }}>打开素材重新转写</button>}
                 {status === 'resultReady' && !job.document && <button className="primary" disabled={busy || !online || dirty || draftDirty} onClick={() => void action(async () => {
-                  const updated = await api.retrieve(id); await loadProjects(); await loadJobs(); selectProject(updated.id);
+                  if (job.request.operation.kind === 'subtitleCorrect') return automate(!!job.request.operation.full,true,job);
+                  const updated = await api.retrieve(id); await loadProjects(); await loadJobs(); if (updated.id !== projectId) switchProject(updated.id);
                   if (job.request.operation.kind === 'organize') { await reloadCandidates(updated.id); setPage(3); }
                   else setPage(2);
                 })}>取回并保存</button>}
@@ -567,8 +656,9 @@ function App() {
                   onClick={() => setJobToDelete(job)}>清理任务</Btn>}
                 {job.document && <button disabled={busy || dirty || draftDirty} onClick={() => void action(async () => {
                   const owner = projects.find(item => item.id === job.projectId);
-                  if (job.request.operation.kind === 'transcribe' && job.document && owner?.original && owner.original !== job.document) {
+                  if (job.document && owner?.original && ((job.request.operation.kind === 'transcribe' && owner.original !== job.document) || (job.request.operation.kind === 'subtitleCorrect' && (owner.correction ?? owner.original) !== job.document))) {
                     await api.checkout(owner.id, job.document, owner.correction ?? owner.original); await loadProjects();
+                    if (owner.id === projectId) { setDoc(await api.document(owner.id)); setActiveId(''); history.current = []; }
                   }
                   switchProject(job.projectId); setPage(job.request.operation.kind === 'organize' ? 3 : 2);
                 })}>打开本地成果</button>}
@@ -578,6 +668,8 @@ function App() {
         {(page === 2 || page === 4) && timingReview && <p className="notice" role="status">{timingReview.message}</p>}
         {page === 2 && (!doc || !draft ? <p className="muted">请打开已取回原文的项目。</p> :
           <SubtitleReviewWorkspace key={projectId + ':' + doc.original} draft={draft} doc={doc} rawDoc={rawDoc}
+            checked={checkedRevision === doc.revision} modelAvailable={!!serviceMatches && !!capabilities?.operations.includes('subtitleCorrect')}
+            automate={(full,model) => void action(() => automate(full,model))}
             activeId={activeId} revealId={revealId} select={seek} change={changeDraft} undo={undoDraft} canUndo={history.current.length > 0}
             dirty={dirty} busy={busy} revisions={revisions} checkout={checkoutSubtitle} save={() => void action(async () => { await persistSubtitle(); })}
             organize={() => setPage(3)} exportPage={() => setPage(4)} play={playReview} stop={stopReviewPlayback} seekPlayback={seekWithinReview} positionMs={positionMs}
@@ -612,9 +704,10 @@ function App() {
               <option value="">选择候选稿</option>{candidates.map(c => <option key={c.id} value={c.id}>{titleFor(c.draft.draftType)} · {c.draft.sourceRevision !== doc.revision ? '来源待核对' : c.accepted ? '已接受' : '候选'}</option>)}
             </select>
             {candidate?.draft.blocks.map((block, index) => <div className="stack draft-block" key={`${candidate.id}-${index}`}>
-              <label>{block.addedOrInferred ? '新增 / 推测' : '稿件段落'}<textarea rows={4} value={draftChanges[index] ?? block.text} onChange={e => {
-                const text = e.target.value;
-                setDraftChanges(before => { const next = { ...before }; if (text === block.text) delete next[index]; else next[index] = text; return next; });
+              <label>{block.addedOrInferred ? '新增 / 推测' : '稿件段落'}<UiChromeTextarea richHost={standaloneRichPlainHost} textareaProps={{
+                value:draftChanges[index] ?? block.text, 'aria-label':'稿件段落', onChange:text => {
+                  setDraftChanges(before => { const next = { ...before }; if (text === block.text) delete next[index]; else next[index] = text; return next; });
+                }
               }} /></label>
               <div className="row">{currentCandidate && block.sourceSegmentIds.map(id => { const source = doc.segments.find(s => s.id === id); return source && <button key={id} onClick={() => { seek(id, source.startMs); setRevealId(id); setPage(2); }}>回听 {duration(source.startMs)}</button>; })}</div>
             </div>)}
@@ -654,10 +747,14 @@ function App() {
             })}>保存到文件</button>
           </section><section className="panel stack"><h2>内容预览</h2><pre>{preview}</pre></section>
         </div>)}
-        {jobToDelete && <NativeDialog title="清理任务" onClose={() => setJobToDelete(undefined)} className="subtitle-dialog">
+        {phase && <SubtitleDialog compact title="自动校订" locked={!cancelAuto.current} close={cancelCorrection} footer={
+          <Btn variant="ghost" disabled={!cancelAuto.current || cancelAuto.current.signal.aborted} onClick={cancelCorrection}>取消任务</Btn>}>
+          <div className="stack" role="status">{phase}<progress /></div>
+        </SubtitleDialog>}
+        {jobToDelete && <NativeDialog title="清理任务" onClose={() => setJobToDelete(undefined)} className="small-dialog">
           <p>{jobToDelete.request.operation.kind === 'transcribe'
             ? '将删除该任务及关联的本地字幕、校订和整理稿。原始素材与手动导出的文件会保留。'
-            : '将删除该任务及其本地整理稿。来源字幕、原始素材与手动导出的文件会保留。'}</p>
+            : jobToDelete.request.operation.kind === 'subtitleCorrect' ? '仅清理任务记录，已保存的字幕版本会保留。' : '将删除该任务及其本地整理稿。来源字幕、原始素材与手动导出的文件会保留。'}</p>
           <div className="row">
             <Btn variant="ghost" onClick={() => setJobToDelete(undefined)}>取消</Btn>
             <Btn variant="danger" disabled={busy} onClick={() => {
@@ -673,7 +770,7 @@ function App() {
             }}>确认清理</Btn>
           </div>
         </NativeDialog>}
-        {pendingDeparture && <NativeDialog title="保存当前编辑" onClose={() => setPendingDeparture(undefined)} className="subtitle-dialog">
+        {pendingDeparture && <NativeDialog title="保存当前编辑" onClose={() => setPendingDeparture(undefined)} className="small-dialog">
           <div className="row">
             <Btn disabled={busy} onClick={() => void action(async () => {
               const savedRevision = await persistSubtitle();

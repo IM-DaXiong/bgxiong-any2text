@@ -40,7 +40,7 @@ export interface LocalJob {
   projectId: string;
   providerId: string;
   serviceId: string;
-  request: { clientRequestId: string; operation: { kind: 'transcribe' | 'organize' } };
+  request: { clientRequestId: string; operation: { kind: 'transcribe' | 'organize' | 'subtitleCorrect'; full?: boolean } };
   remote: { status: string; committedMs: number; durationMs: number; error: { code: string; message: string } | null } | null;
   document: string | null;
 }
@@ -55,7 +55,10 @@ export interface ReviewGroup extends TimeRange {
   boundaries: { suggestedMs: number; ready: boolean }[];
 }
 export interface Correction { schemaVersion: 2; entries: SubtitleEntry[]; reviewGroups: ReviewGroup[] }
-export interface Document { entries: SubtitleEntry[]; reviewGroups: ReviewGroup[]; revision: string; original: string; segments: Segment[]; waveformPeaks: number[] }
+export interface CorrectionReport {
+  source: string; full: boolean; aligned: number; retained: string[]; protected: string[]; changed: string[];
+}
+export interface Document { report?: CorrectionReport; units?: Segment[]; entries: SubtitleEntry[]; reviewGroups: ReviewGroup[]; revision: string; original: string; segments: Segment[]; waveformPeaks: number[] }
 export interface DocumentRevision { id: string; kind: 'original' | 'correction' }
 export interface Candidate {
   id: string;
@@ -103,6 +106,11 @@ export const api = {
   preview: (projectId: string, original: boolean, format: string, range: TimeRange | null, expectedRevision?: string) => invoke<string>('preview_export', { projectId, original, format, range, expectedRevision }),
   export: (projectId: string, original: boolean, format: string, path: string, range: TimeRange | null, expectedRevision?: string) =>
     invoke<string>('export_document', { projectId, original, format, path, range, expectedRevision }),
+  correct: (projectId: string, expectedRevision: string, full: boolean) =>
+    invoke<LocalJob>('submit_subtitle_correct', {projectId, expectedRevision, full}),
+  corrected: (requestId: string) => invoke<string[]>('subtitle_correct_result', {requestId}),
+  commitAuto: (projectId: string, expectedRevision: string, correction: Correction, report: CorrectionReport, requestId?: string) =>
+    invoke<Document>('commit_auto_subtitles', {projectId, expectedRevision, correction, report, requestId}),
   organize: (projectId: string, expectedRevision: string, draftType: string, mode: string) =>
     invoke<LocalJob>('submit_organize', { projectId, expectedRevision, draftType, mode }),
   candidates: (projectId: string) => invoke<Candidate[]>('candidates', { projectId }),

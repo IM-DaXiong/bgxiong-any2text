@@ -84,12 +84,12 @@ export function merge(draft: Correction, index: number, sourceOrder: Map<string,
   return regroup(draft, entries, start, members, range, [...new Set([a, b].filter(group => group !== undefined))], boundaries);
 }
 
-export function suggest(draft: Correction, sourceOrder: Map<string, number>): Correction {
+export function suggest(draft: Correction, sourceOrder: Map<string, number>, preserveTiming = false): Correction {
   let next = draft;
   for (const original of draft.entries) {
     const index = next.entries.findIndex(entry => entry.id === original.id);
     const entry = next.entries[index], following = next.entries[index + 1];
-    if (!entry) continue;
+    if (!entry || entry.reviewGroupId) continue;
     if (following && entry.endMs !== undefined && following.startMs !== undefined
       && following.startMs >= entry.endMs && following.startMs - entry.endMs <= 180
       && !/[。！？!?；;][”’」』"')]*\s*$/.test(entry.text)
@@ -100,7 +100,7 @@ export function suggest(draft: Correction, sourceOrder: Map<string, number>): Co
     const text = next.entries.find(item => item.id === id)?.text ?? '';
     const boundaries = [...text.matchAll(/[。！？!?]+[”’」』"')]*|(?<!\b[A-Z])\.(?=\s+[A-Z][a-z])/gu)];
     let offset = 0;
-    for (const match of boundaries) {
+    for (const match of preserveTiming ? [] : boundaries) {
       const at = match.index + match[0].length;
       if (text.length < 45 || at - offset < 12 || text.length - at < 12) continue;
       const result = split(next, id, at - offset);

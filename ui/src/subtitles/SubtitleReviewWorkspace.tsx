@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { SegmentationPreview } from './SegmentationPreview';
+import { SubtitleDialog } from './SubtitleDialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Correction, Document, DocumentRevision, ReviewGroup, TimeRange } from '../api/any2text';
-import { Btn, NativeDialog, SingleLineTextField, UiChromeSelect, UiChromeTextarea, standaloneRichPlainHost,
+import { Btn, SingleLineTextField, UiChromeSelect, UiChromeTextarea, standaloneRichPlainHost,
   createOsFullscreenController, chordEquals, chordFromKeyboardEvent, isComposingEvent, type RichPlainEditorHandle } from '../uiChrome';
 import { BoundaryReviewPanel, precise } from './BoundaryReviewPanel';
 import { entryRange, merge, split, suggest } from './subtitleDraft';
@@ -10,18 +12,22 @@ import { getChord, shortcutProps, type useSubtitleBindings } from './useSubtitle
 const PAGE_SIZE = 80;
 
 export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId, select, change, undo, canUndo, dirty, busy,
-  revisions, checkout, save, organize, exportPage, media, play, stop, seekPlayback, positionMs, bindings, reportError }: {
+  revisions, checkout, save, automate, modelAvailable, checked, organize, exportPage, media, play, stop, seekPlayback, positionMs, bindings, reportError }: {
   draft: Correction; doc: Document; rawDoc?: Document; activeId: string; revealId: string;
   select(id: string, time?: number): void;
   change(draft: Correction, activeId?: string, coalesce?: boolean): void;
   undo(): void; canUndo: boolean; dirty: boolean; busy: boolean;
-  revisions: DocumentRevision[]; checkout(revision: string): void; save(): void;
+  revisions: DocumentRevision[]; checkout(revision: string): void; save(): void; automate(full: boolean, model: boolean): void; modelAvailable: boolean; checked: boolean;
   organize(): void; exportPage(): void; media: ReactNode;
   play(range: TimeRange, loop: boolean, failed: (error: string) => void): void; stop(): void;
   seekPlayback(ms: number): void; positionMs: number;
   bindings: ReturnType<typeof useSubtitleBindings>;
   reportError(reason: unknown): void;
 }) {
+  const [automatic, setAutomatic] = useState(false);
+  const [full, setFull] = useState(false);
+  const [model, setModel] = useState(false);
+  const [unchanged, setUnchanged] = useState<Correction>();
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [review, setReview] = useState<ReviewGroup[]>();
@@ -129,7 +135,7 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
     suggestBreaks: () => {
       if (busy) return false;
       const next = suggest(draft, sourceOrder);
-      if (next === draft) return false;
+      if (next === draft) { setUnchanged(draft); return true; }
       stop(); setPreview(next); return true;
     },
     undoEdit: () => { if (!canUndo || busy) return false; undo(); return true; },
@@ -138,7 +144,7 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (review || preview || document.querySelector('dialog[open]') || composing.current
+      if (review || preview || automatic || document.querySelector('[data-app-modal-overlay]') || composing.current
         || event.defaultPrevented || event.repeat || isComposingEvent(event)) return;
       const target = event.target instanceof Element ? event.target : null;
       if (event.code === 'F11') {
@@ -175,6 +181,17 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
     <Btn variant="ghost" {...shortcutProps(bindings, id)} disabled={disabled}
       onPointerDown={rememberSelection} onClick={() => actions[id]()}>{label}</Btn>;
 
+  const rowIndex = useMemo(() => {
+    const lookup = new Map<string,number>();
+    draft.entries.forEach((e,i) => {
+      lookup.set(e.id,i);
+      for (const source of e.sourceIds) if (!lookup.has(source)) lookup.set(source,i);
+    });
+    return lookup;
+  },[draft.entries]);
+  const pending = draft.reviewGroups.length;
+  const emphasis = pending ? 'review' : dirty ? 'save' : !checked && doc.revision === doc.original && unchanged !== draft ? 'auto' : 'export';
+  const variant = (id: string) => emphasis === id ? 'accent' as const : 'ghost' as const;
   return <div className="subtitle-workspace" onCompositionStart={() => { composing.current = true; }}
     onCompositionEnd={() => { composing.current = false; }}>
     <section className="panel subtitle-pane subtitle-list-pane">
@@ -205,26 +222,24 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
       </div>}
     </section>
     <section className="panel subtitle-pane subtitle-edit-pane">
-      <div className="row spread"><h2>校订</h2><span>{dirty ? '未保存' : '已保存'}{draft.reviewGroups.length ? ' · 时间待复核' : ''}</span></div>
-      {revisions.length > 1 && <UiChromeSelect label="文稿版本" value={doc.revision}
-        disabled={busy} onChange={event => checkout(event.target.value)}>
-        {revisions.map((row, i) => <option key={row.id} value={row.id}>{row.kind === 'original' ? '识别原文' : '校订'} · 版本 {revisions.length - i}</option>)}
-      </UiChromeSelect>}
-      <div className="row">
-        <div className="row" role="group" aria-label="字幕编辑">
-          {button('insertLineBreak', '插入换行', !active || busy)}
-          {button('splitAtCursor', '在光标处拆段', !active || busy)}
-          {button('suggestBreaks', '自动整理', !active || busy)}
-          {button('undoEdit', '撤销', !canUndo || busy)}
-        </div>
-        <div className="row" role="group" aria-label="合并">
-          {button('mergePrevious', '与上一段合并', index < 1 || busy)}
-          {button('mergeNext', '与下一段合并', index < 0 || index + 1 >= draft.entries.length || busy)}
-        </div>
-        <div className="row" role="group" aria-label="时间复核">
-          {button('reviewCurrent', '复核当前段', !active?.reviewGroupId)}
-          {button('reviewAll', '复核全部', !draft.reviewGroups.length)}
-        </div>
+      <div className="row subtitle-heading"><h2>校订</h2>
+        {revisions.length > 1 && <UiChromeSelect label="文稿版本" value={doc.revision}
+          disabled={busy} onChange={event => checkout(event.target.value)}>
+          {revisions.map((row, i) => <option key={row.id} value={row.id}>{row.kind === 'original' ? '识别原文' : '校订'} · 版本 {revisions.length - i}</option>)}
+        </UiChromeSelect>}
+        <span role="status">{dirty ? '未保存' : doc.revision === doc.original ? '识别完成' : '已保存'}</span>
+      </div>
+      <div className="subtitle-edit-scroll stack">
+      <div className="row spread"><strong>第 {index+1} 段</strong>
+        {active?.reviewGroupId ? button('reviewCurrent','复核当前段',busy) :
+          active && <time>{precise(active.startMs!)} – {precise(active.endMs!)}</time>}
+      </div>
+      <div className="row subtitle-tools" role="group" aria-label="当前段编辑">
+        {button('insertLineBreak','插入换行',!active || busy)}
+        {button('splitAtCursor','在光标处拆段',!active || busy)}
+        {button('mergePrevious','合并上段',index < 1 || busy)}
+        {button('mergeNext','合并下段',index < 0 || index+1 >= draft.entries.length || busy)}
+        {button('undoEdit','撤销',!canUndo || busy)}
       </div>
       {active && <>
         <UiChromeTextarea contentHeight key={active.id} ref={editor} richHost={standaloneRichPlainHost}
@@ -234,21 +249,53 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
         <details><summary>识别原文</summary>{active.sourceIds.map(id =>
           <p className="subtitle-text" key={id}>{rawDoc?.entries.find(item => item.id === id)?.text}</p>)}</details>
       </>}
-      <div className="row">
-        <Btn disabled={busy || !dirty} onClick={save}>保存校订</Btn>
-        <Btn variant="ghost" disabled={dirty || !!draft.reviewGroups.length} onClick={organize}>整理成稿</Btn>
-        <Btn variant="ghost" onClick={exportPage}>导出</Btn>
+      {doc.report && !dirty && <details>
+        <summary>{doc.report.full?'全自动':'智能'}校订记录 · 已对齐 {doc.report.aligned} 组</summary>
+        <div className="stack">
+          {([['保留原文',doc.report.protected],['保留原时间',doc.report.retained],['文字调整',doc.report.changed]] as const)
+            .map(([label,ids]) => <div key={label} className="row">
+              <strong>{label} {ids.length} 段</strong>
+              {ids.map(id => {
+                const row = rowIndex.get(id) ?? -1;
+                return row < 0 ? null : <Btn key={id} variant="ghost" onClick={() => {
+                  setQuery(''); setPage(Math.floor(row/PAGE_SIZE)); select(draft.entries[row].id,entryRange(draft,draft.entries[row])?.startMs);
+                }}>第 {row+1} 段</Btn>;
+              })}
+            </div>)}
+          <Btn variant="ghost" disabled={busy} onClick={() => checkout(doc.report!.source)}>返回校订前版本</Btn>
+        </div>
+      </details>}
+      {unchanged === draft && <span role="status">分段无需调整</span>}
+      </div>
+      <div className="row subtitle-footer" role="group" aria-label="整份字幕">
+        <Btn variant={variant('auto')} disabled={!active || busy || dirty} onClick={() => {
+          stop(); setModel(modelAvailable); setAutomatic(true);
+        }}>一键自动校订</Btn>
+        {button('suggestBreaks','预览自动分段',!active || busy)}
+        {!!pending && <Btn variant={variant('review')} {...shortcutProps(bindings,'reviewAll')}
+          disabled={busy} onClick={() => openReview(true)}>复核时间（{pending} 组）</Btn>}
+        <Btn variant={variant('save')} disabled={busy || !dirty} onClick={save}>保存校订</Btn>
+        <Btn variant="ghost" disabled={busy || dirty || !!pending || !active} onClick={organize}>整理成稿</Btn>
+        <Btn variant={variant('export')} disabled={busy || !active} onClick={exportPage}>导出</Btn>
       </div>
     </section>
     {review && <BoundaryReviewPanel draft={draft} initialGroups={review} close={closeReview}
       apply={next => change(next)} play={play} stop={stop} seekPlayback={seekPlayback} positionMs={positionMs} bindings={bindings} />}
-    {preview && <NativeDialog title="自动整理预览" onClose={() => setPreview(undefined)} className="subtitle-dialog">
-      <div className="subtitle-preview">
-        <div><strong>原分段</strong>{draft.entries.map(entry => <p key={entry.id}>{entry.text}</p>)}</div>
-        <div><strong>建议分段</strong>{preview.entries.map(entry => <p key={entry.id}>{entry.text}</p>)}</div>
+    {preview && <SegmentationPreview draft={draft} next={preview} close={() => setPreview(undefined)}
+      apply={() => { change(preview); setPreview(undefined); }} />}
+    {automatic && <SubtitleDialog compact title="一键自动校订" close={() => setAutomatic(false)}
+      footer={<><Btn variant="ghost" onClick={() => setAutomatic(false)}>取消</Btn>
+        <Btn disabled={busy || (model && !modelAvailable)} onClick={() => {
+          setAutomatic(false); automate(full,model);
+        }}>开始校订</Btn></>}>
+      <div className="stack">
+        <UiChromeSelect label="校订范围" value={model?'text':'timing'} onChange={e => setModel(e.target.value==='text')}>
+          <option value="timing">本地分段与时间校订</option>
+          {modelAvailable && <option value="text">文字、标点、分段与时间（默认文本模型）</option>}
+        </UiChromeSelect>
+        <Btn variant={!full?'accent':'ghost'} aria-pressed={!full} onClick={() => setFull(false)}>智能校订 · 疑难分界留待复核</Btn>
+        <Btn variant={full?'accent':'ghost'} aria-pressed={full} onClick={() => setFull(true)}>全自动校订 · 无法对齐时保留原分段</Btn>
       </div>
-      <div className="row"><Btn variant="ghost" onClick={() => setPreview(undefined)}>取消</Btn>
-        <Btn onClick={() => { change(preview); setPreview(undefined); }}>应用</Btn></div>
-    </NativeDialog>}
+    </SubtitleDialog>}
   </div>;
 }

@@ -207,11 +207,14 @@ pub async fn submit_transcription(
     if caps.service_id != project.service_id || caps.provider_id != project.provider_id {
         return Err("请连接该素材所属的服务实例".into());
     }
+    let timing = if caps.models.iter().any(|m| m.id == model_config_id && m.timings.iter().any(|t| t == "unitTimed")) {
+        "unitTimed"
+    } else { "segmentTimed" };
     let eligible = caps.models.iter().any(|model| {
         model.id == model_config_id
             && model.installed
             && model.issues.is_empty()
-            && model.timings.iter().any(|t| t == "segmentTimed")
+            && model.timings.iter().any(|t| t == timing)
             && model
                 .languages
                 .iter()
@@ -229,7 +232,7 @@ pub async fn submit_transcription(
     let request = Request {
         client_request_id: Uuid::new_v4(),
         operation: json!({"kind":"transcribe","inputRef":project.input.input_ref,
-        "inputFingerprint":project.input.fingerprint,"modelConfigId":model_config_id,"audioTrack":audio_track,"language":language,"timing":"segmentTimed"}),
+        "inputFingerprint":project.input.fingerprint,"modelConfigId":model_config_id,"audioTrack":audio_track,"language":language,"timing":timing}),
     };
     let _guard = app.job_operations.lock().await;
     app.workspace.add_job(&project, request.clone(), None)?;
@@ -395,6 +398,89 @@ pub fn export_document(
     let text = crate::export::render(&app.workspace, project_id, original, &format, range, expected_revision)?;
     crate::export::save(&path, &format, &text)?;
     Ok(path)
+}
+
+#[tauri::command]
+pub async fn submit_subtitle_correct(
+    app: State<'_, Application>, project_id: Uuid, expected_revision: Uuid, full: bool,
+) -> Result<LocalJob, String> {
+    let document = app.workspace.document(project_id, false)?;
+    if document.revision != expected_revision || document.entries.is_empty() {
+        return Err("请先保存当前字幕".into());
+    }
+    let project = app.workspace.project(project_id)?;
+    let service = app.service_for(&project.provider_id, &project.service_id).await?;
+    let caps = service.connect().await?;
+    if caps.service_id != project.service_id || caps.provider_id != project.provider_id
+        || !caps.operations.iter().any(|op| op == "subtitleCorrect") {
+        return Err("当前服务未提供文字校订".into());
+    }
+    let mut segments = Vec::new();
+    for entry in &document.entries {
+        let range = document.review_groups.iter().find(|g| Some(&g.id) == entry.review_group_id.as_ref());
+        let (start, end) = range.map(|g| (g.start_ms,g.end_ms))
+            .or_else(|| entry.start_ms.zip(entry.end_ms)).ok_or("缺少字幕时间")?;
+        segments.push(json!({"id":entry.id,"text":entry.text,"startMs":start,"endMs":end}));
+    }
+    let snapshot = serde_json::to_vec(&json!({"sourceRevision":expected_revision,"segments":segments}))
+        .map_err(|e| e.to_string())?;
+    let input = service.prepare_text(&project.service_id, snapshot).await?;
+    let request = Request { client_request_id: Uuid::new_v4(),
+        operation: json!({"kind":"subtitleCorrect","inputRef":input.input_ref,
+            "inputFingerprint":input.fingerprint,"full":full}) };
+    let _guard = app.job_operations.lock().await;
+    app.workspace.add_job(&project, request.clone(), Some(expected_revision))?;
+    let remote = service.submit(&project.service_id, &request).await?;
+    app.workspace.update_job(request.client_request_id, remote)
+}
+
+#[tauri::command]
+pub async fn subtitle_correct_result(app: State<'_, Application>, request_id: Uuid) -> Result<Vec<String>, String> {
+    let _guard = app.job_operations.lock().await;
+    let job = app.workspace.job(request_id)?;
+    let doc = app.workspace.document(job.project_id, false)?;
+    if job.request.operation["kind"] != "subtitleCorrect" || job.document.is_some()
+        || Some(doc.revision) != job.source_revision { return Err("请切回校订任务的来源版本".into()); }
+    let service = app.service_for(&job.provider_id, &job.service_id).await?;
+    let remote = job.remote.ok_or("任务尚未受理")?;
+    let receipt = remote.result.ok_or("校订未完成")?;
+    if remote.status != "resultReady" || receipt.bytes == 0 || receipt.bytes > 64 * 1024 * 1024 {
+        return Err("校订未完成或结果过大".into());
+    }
+    let temp = tempfile::NamedTempFile::new_in(app.workspace.directory(job.project_id)).map_err(|e|e.to_string())?;
+    service.read_result(&job.service_id,&remote.task_id,&receipt,temp.path()).await?;
+    crate::workspace::verify_file(temp.path(),receipt.bytes,&receipt.sha256)?;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields,rename_all="camelCase")]
+    struct Batch { source_revision: Uuid, entries: Vec<Line> }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Line { id: String, text: String }
+    let batch: Batch = serde_json::from_reader(temp.as_file()).map_err(|_| "校订格式错误")?;
+    if batch.source_revision != doc.revision || batch.entries.len()!=doc.entries.len()
+        || batch.entries.iter().zip(&doc.entries).any(|(a,b)| a.id!=b.id || a.text.trim().is_empty() || a.text.len()>65536) {
+        return Err("校订结果与来源不一致".into());
+    }
+    Ok(batch.entries.into_iter().map(|e|e.text).collect())
+}
+
+#[tauri::command]
+pub async fn commit_auto_subtitles(app: State<'_, Application>, project_id: Uuid, expected_revision: Uuid,
+    correction: crate::subtitle_correction::Correction, request_id: Option<Uuid>, report: crate::workspace::CorrectionReport) -> Result<Document,String> {
+    let _guard = app.job_operations.lock().await;
+    let saved = app.workspace.commit_subtitles(project_id,expected_revision,correction,request_id,Some(report))?;
+    if let Some(key) = request_id {
+        if let Ok(job) = app.workspace.job(key) {
+            if let Some(remote) = job.remote {
+                if let Some(receipt) = remote.result {
+                    if let Ok(service) = app.service_for(&job.provider_id,&job.service_id).await {
+                        let _ = service.acknowledge(&job.service_id,&remote.task_id,&receipt.sha256).await;
+                    }
+                }
+            }
+        }
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -676,6 +762,32 @@ server.serve_forever()
                 .save_correction(project.id, original, HashMap::new())
                 .is_err());
 
+            // Replaying a no-op correction must neither duplicate revisions nor
+            // let job cleanup delete the revision it references.
+            let key = Uuid::new_v4();
+            workspace.add_job(&project, Request {client_request_id:key,
+                operation:json!({"kind":"subtitleCorrect","full":true})},Some(edited.revision)).unwrap();
+            workspace.update_job(key, Job { task_id:"auto".into(), attempt_id:Uuid::new_v4(),
+                client_request_id:key, status:"resultReady".into(), committed_ms:1000,
+                duration_ms:1000, error:None, result:None }).unwrap();
+            let unchanged = crate::subtitle_correction::Correction {schema_version:2,
+                entries:edited.entries.clone(),review_groups:vec![]};
+            assert_eq!(workspace.commit_subtitles(project.id,edited.revision,unchanged.clone(),Some(key),None)
+                .unwrap().revision,edited.revision);
+            assert!(workspace.commit_subtitles(project.id,edited.revision,unchanged,Some(key),None).is_err());
+            workspace.delete_job(key).unwrap();
+            assert_eq!(workspace.document(project.id,false).unwrap().revision,edited.revision);
+            let report = crate::workspace::CorrectionReport {
+                full:true, aligned:0, retained:vec!["s1".into()], protected:vec![],
+                changed:vec!["s1".into()], source:edited.revision,
+            };
+            let mut entries = edited.entries.clone();
+            entries[0].text.push('。');
+            let auto = workspace.commit_subtitles(project.id,edited.revision,
+                crate::subtitle_correction::Correction {schema_version:2,entries,review_groups:vec![]},
+                None,Some(report)).unwrap();
+            assert_eq!(workspace.document(project.id,false).unwrap().report.unwrap().source,edited.revision);
+            workspace.checkout(project.id,edited.revision,auto.revision).unwrap();
             let app = Application::new(workspace, Arc::new(Replacement::start()));
             assert_eq!(
                 app.provider.connect().await.unwrap().provider_id,

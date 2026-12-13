@@ -16,6 +16,7 @@ use crate::provider::{
     Capabilities, ImportProgress, ImportReporter, Input, Job, ProviderError, Receipt, Request, ServiceProvider, TextInput,
 };
 
+const EXTENDED: &[u8] = include_bytes!("../../../contracts/v1/subtitle-correct.schema.json");
 const SCHEMA: &[u8] = include_bytes!("../../../contracts/v1/service-provider.schema.json");
 
 #[derive(Deserialize)]
@@ -99,6 +100,7 @@ impl BigBear {
         let caps: Capabilities = decode(
             self.client
                 .get(join(&base, "capabilities")?)
+                .header("x-any2text-subtitles", "1")
                 .bearer_auth(&session.session_token)
                 .send()
                 .await
@@ -109,7 +111,7 @@ impl BigBear {
             || caps.provider_id != "bigbear"
             || caps.input_mode != "localStream"
             || !(caps.protocol_min..=caps.protocol_max).contains(&1)
-            || caps.schema_sha256 != format!("{:x}", Sha256::digest(SCHEMA))
+            || caps.schema_sha256 != format!("{:x}", Sha256::digest(if caps.operations.iter().any(|v| v == "subtitleCorrect") { EXTENDED } else { SCHEMA }))
         {
             return Err("比格熊服务版本与 Any2Text 不兼容".into());
         }

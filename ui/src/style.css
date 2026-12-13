@@ -96,13 +96,56 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflo
 .subtitle-pane audio { min-height: 38px; }
 .subtitle-rows { flex: 1 1 auto; min-height: 100px; overflow-y: auto; }
 .subtitle-text, .subtitle-rows span, .subtitle-boundary p, .subtitle-preview p { white-space: pre-wrap; overflow-wrap: anywhere; line-break: strict; min-width: 0; }
-.subtitle-dialog { max-width: min(760px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
-.subtitle-dialog::backdrop { background: rgb(0 0 0 / .45); }
-.subtitle-dialog > * + *, .subtitle-boundary > * + * { margin-block-start: 10px; }
-.subtitle-preview { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
-.subtitle-preview p { padding-block: 4px; border-bottom: 1px solid var(--border); }
+ .subtitle-edit-pane { overflow: hidden; }
+.subtitle-edit-scroll { flex: 1 1 0 !important; min-height: 0; overflow: auto; padding: 3px; }
+.subtitle-heading { flex-wrap: nowrap; }
+.subtitle-heading > :last-child { margin-inline-start: auto; white-space: nowrap; }
+.subtitle-heading > :nth-child(2):not(span) { min-width: 0; max-width: 65%; }
+.subtitle-tools { gap: 4px; }
+.subtitle-tools button, .subtitle-footer button { min-height: 32px; padding: 4px 8px; }
+.subtitle-editor-shell { min-width: 0; }
+:is(.subtitle-editor-shell,.draft-block .ui-edge-resize-shell) { --textarea-history-icon-box: 28px; }
+:is(.subtitle-editor-shell,.draft-block) .ui-chrome-textarea__font-size button {
+  width: 28px !important; height: 28px !important; min-height: 0; padding: 0; display: grid; place-items: center; line-height: 1;
+}
+.subtitle-stage, .subtitle-mask { position: fixed; inset: 0; }
+.subtitle-stage > h3 { display: none; }
+.subtitle-dialog {
+  position: absolute; inset: 10% auto auto 10%; width: 80%; height: 80%; display: grid;
+  grid-template-rows: auto minmax(0,1fr) auto; overflow: hidden; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 18px 64px #0004; container-type: inline-size;
+}
+.subtitle-dialog.compact { width: min(480px, 94%); height: min(380px, 92%); left: max(3%, 50% - 240px); top: max(4%, 50% - 190px); }
+.subtitle-title { touch-action: none; user-select: none; cursor: move; padding: 10px 18px; border-bottom: 1px solid var(--border); }
+.subtitle-title button { font-size: 20px; }
+.subtitle-body { overflow: auto; overscroll-behavior: contain; padding: 16px 20px; }
+.subtitle-footer { padding: 16px; border-top: 1px solid var(--border); justify-content: center; gap: 10px; }
+.subtitle-edit-pane > .subtitle-footer { padding: 12px 4px 4px; gap: 6px; }
+.subtitle-body .subtitle-boundary { background: var(--surface2); border-radius: 8px; padding: 16px; }
+.subtitle-boundary > * + * { margin-block-start: 12px; }
+.subtitle-summary { position: sticky; top: -16px; padding-block: 10px; background: var(--surface); }
+.subtitle-preview { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; padding-block: 12px; border-bottom: 1px solid var(--border); }
+.subtitle-preview > div { padding: 10px; border-radius: 6px; }
+.subtitle-preview p { padding-top: 6px; }
+.subtitle-changed { background: var(--accent-soft); }
+.subtitle-edge { position: absolute; touch-action: none; }
+.subtitle-edge[data-dir*=n] { top: 0; }
+.subtitle-edge[data-dir*=s] { bottom: 0; }
+.subtitle-edge[data-dir*=e] { right: 0; }
+.subtitle-edge[data-dir*=w] { left: 0; }
+.subtitle-edge:is([data-dir=n],[data-dir=s]) { width: 100%; height: 8px; }
+.subtitle-edge:is([data-dir=w],[data-dir=e]) { width: 8px; height: 100%; }
+.subtitle-edge[data-dir*=n]:is([data-dir*=w],[data-dir*=e]),
+.subtitle-edge[data-dir*=s]:is([data-dir*=w],[data-dir*=e]) { width: 18px; height: 18px; }
+@container (max-width: 599px) { .subtitle-preview { grid-template-columns: minmax(0,1fr); } }
+@media (max-height: 520px) { .subtitle-title, .subtitle-footer { padding-block: 6px; } }
 @media (max-width: 849px) {
   .subtitle-shell { height: auto; }
+  .subtitle-edit-pane { height: calc(100dvh - 44px); min-height: 360px; }
   .subtitle-workspace { grid-template-columns: minmax(0,1fr); }
   .subtitle-rows { max-height: min(45dvh,360px); }
 }
+
+.small-dialog { width: min(460px, 94vw); max-height: 90dvh; overflow: auto; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.small-dialog .row { justify-content: center; margin-top: 16px; }
