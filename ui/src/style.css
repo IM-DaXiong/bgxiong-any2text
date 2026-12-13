@@ -167,3 +167,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflo
 
 .small-dialog { width: min(460px, 94vw); max-height: 90dvh; overflow: auto; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .small-dialog .row { justify-content: center; margin-top: 16px; }
+.small-dialog.project-manager { width: min(680px, 94vw); display: flex; flex-direction: column; }
+.project-list { overflow: auto; min-height: 0; }
+.project-row { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--border); padding: 8px 4px; }
+.project-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+header .project-picker { flex: 1; min-width: 0; flex-wrap: nowrap; }
+header .project-picker select { min-width: 0; width: min(320px, 60%); }

@@ -1,3 +1,5 @@
+mod mcp;
+pub use mcp::run_mcp;
 mod application;
 mod export;
 mod provider;
@@ -44,6 +46,7 @@ pub fn run() {
             application::provider_shortcut_bindings,
             application::launch_bigbear,
             application::projects,
+            application::delete_project,
             application::import_media,
             application::playback_path,
             application::relocate_media,

@@ -43,3 +43,28 @@ Any2Text 随比格熊一起安装，从比格熊左侧「外挂」启动。组�
 ## 关于比格熊
 
 比格熊官网 [www.bgxiong.com](https://www.bgxiong.com)｜微信公众号：天途影像｜[比格熊开发治理 Skill](https://www.bgxiong.com/goods/9p65SRB2Sl)
+
+## 项目管理和 MCP 批量字幕
+
+顶部「项目管理」每页展示 10 项，可打开或确认删除。未保存编辑先保存或放弃，未结束任务先处理。删除仅清理本地项目记录、任务、候选稿和字幕版本。原媒体、项目媒体副本和已导出文件保留。
+
+先启动比格熊，确认本地转写模型就绪。将以下 stdio 服务加入智能体 MCP 配置，替换程序位置和两个已存在的授权根。仅授权需要处理的目录。此入口独立于主程序 Creator MCP，启动时不打开窗口，也不向 GUI 添加项目。
+
+```json
+{
+  "mcpServers": {
+    "any2text": {
+      "command": "D:/BigBear/bgxiong-any2text.exe",
+      "args": ["--mcp"],
+      "env": {
+        "ANY2TEXT_INPUT_ROOT": "D:/素材",
+        "ANY2TEXT_OUTPUT_ROOT": "D:/字幕"
+      }
+    }
+  }
+}
+```
+
+1. 调用 `any2text_models` 查询模型 ID 和语言。默认选首个匹配的就绪模型。
+2. 调用 `any2text_start`，例如 `{"inputDir":"访谈","outputDir":"第一期","language":"zh"}`。可加 `modelId`。路径支持授权范围内的绝对路径或相对路径，根目录用 `.`。可新建最后一级输出目录。按文件名逐个处理首层音视频第一条音轨，默认中文。支持 WAV、MP3、M4A、MP4、MOV、MKV、AVI、WebM、AAC、FLAC、OGG。
+3. 保持同一 stdio 会话，用返回的 `batchId` 调用 `any2text_status` 直到 `running=false`。检查 `files` 的 saved、failed 和 skipped，失败看 error。输出如 `第一期/采访.mp4.srt`。同名目标已存在则跳过，不检查其内容。当前进程仅保留最近一批，退出后无自动续跑，可重新提交同目录。服务端已提交的任务可能继续运行。

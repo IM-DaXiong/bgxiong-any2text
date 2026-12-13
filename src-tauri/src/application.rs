@@ -319,6 +319,12 @@ pub async fn retrieve(app: State<'_, Application>, request_id: Uuid) -> Result<P
 }
 
 #[tauri::command]
+pub async fn delete_project(app: State<'_, Application>, project_id: Uuid) -> Result<(), String> {
+    let _guard = app.job_operations.lock().await;
+    app.workspace.delete_project(project_id)
+}
+
+#[tauri::command]
 pub async fn delete_job(app: State<'_, Application>, request_id: Uuid) -> Result<(), String> {
     let _guard = app.job_operations.lock().await;
     app.workspace.delete_job(request_id)
@@ -690,6 +696,15 @@ server.serve_forever()
 
     #[test]
     fn external_replacement_cannot_receive_old_jobs_and_documents_survive() {
+        verify_cleanup(false);
+    }
+
+    #[test]
+    fn delete_project_with_revisions_and_jobs() {
+        verify_cleanup(true);
+    }
+
+    fn verify_cleanup(delete_whole_project: bool) {
         tauri::async_runtime::block_on(async {
             let root = tempfile::tempdir().unwrap();
             let workspace = Workspace::open(root.path().to_owned()).unwrap();
@@ -851,11 +866,23 @@ server.serve_forever()
                 Some(pending.revision)).unwrap();
             assert!(app.workspace.delete_job(active.request.client_request_id).is_err());
             assert!(app.workspace.delete_job(request_id).is_err());
+            assert!(app.workspace.delete_project(project.id).is_err());
+            assert!(app.workspace.document(project.id, false).is_ok());
             let dependent = active.request.client_request_id;
             app.workspace.update_job(dependent, Job { task_id: "dependent".into(), attempt_id: Uuid::new_v4(),
                 client_request_id: dependent, status: "cancelled".into(), committed_ms: 0, duration_ms: 1000,
                 error: None, result: None }).unwrap();
-            app.workspace.delete_job(request_id).unwrap();
+            let other = app.workspace.add_project(project.media_path.clone(), project.provider_id.clone(),
+                project.service_id.clone(), project.input.clone()).unwrap();
+            app.workspace.delete_project(other.id).unwrap();
+            assert!(app.workspace.project(other.id).is_err());
+            assert!(app.workspace.document(project.id, false).is_ok());
+            if delete_whole_project {
+                app.workspace.delete_project(project.id).unwrap();
+                assert!(app.workspace.projects().unwrap().is_empty());
+            } else {
+                app.workspace.delete_job(request_id).unwrap();
+            }
             assert!(app.workspace.jobs().unwrap().is_empty());
             assert!(app.workspace.revisions(project.id).unwrap().is_empty());
             assert!(std::fs::read_dir(app.workspace.directory(project.id)).unwrap().next().is_none());

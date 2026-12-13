@@ -88,6 +88,7 @@ export const api = {
   relocate: (projectId: string, path: string) => invoke<Project>('relocate_media', { projectId, path }),
   copyMedia: (projectId: string) => invoke<Project>('copy_media', { projectId }),
   playback: (projectId: string) => invoke<string>('playback_path', { projectId }),
+  deleteProject: (projectId: string) => invoke<void>('delete_project', { projectId }),
   deleteJob: (requestId: string) => invoke<void>('delete_job', { requestId }),
   jobs: () => invoke<LocalJob[]>('jobs'),
   submit: (projectId: string, modelConfigId: string, audioTrack: number, language: string) =>

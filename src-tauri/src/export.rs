@@ -22,7 +22,7 @@ fn timestamp(ms: u64, separator: char) -> String {
     )
 }
 
-fn subtitle_lines(segments: &[Segment], vtt: bool) -> String {
+pub(crate) fn subtitle_lines(segments: &[Segment], vtt: bool) -> String {
     let sep = if vtt { '.' } else { ',' };
     let mut output = if vtt {
         "WEBVTT\n\n".to_owned()

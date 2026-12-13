@@ -1,3 +1,4 @@
+import { ProjectManager } from './ProjectManager';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -41,6 +42,7 @@ type ImportBatch = { current: number; total: number; name: string; phase?: Impor
 
 function App() {
   const [page, setPage] = useState(0);
+  const [managing, setManaging] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState('');
   const [jobs, setJobs] = useState<LocalJob[]>([]);
@@ -270,14 +272,14 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!attached || page !== 0) return;
+    if (managing || !attached || page !== 0) return;
     let cleanup: (() => void) | undefined;
     let disposed = false;
     void getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (!choosingMedia.current && payload.type === 'drop' && payload.paths.length) void importPaths(payload.paths);
     }).then(unlisten => { if (disposed) unlisten(); else cleanup = unlisten; }).catch(() => {});
     return () => { disposed = true; cleanup?.(); };
-  }, [attached, page, dirty, draftDirty, projectId]);
+  }, [managing, attached, page, dirty, draftDirty, projectId]);
 
   useEffect(() => {
     let disposed = false;
@@ -561,9 +563,10 @@ function App() {
       {pages.map((name, index) => <button key={name} aria-current={page === index ? 'page' : undefined} onClick={() => { setPage(index); setError(''); }}>{name}</button>)}
     </nav></aside>
     <div className="main">
-      <header><select aria-label="项目" value={projectId} onChange={e => selectProject(e.target.value)}>
+      <header><div className="row project-picker"><select aria-label="项目" value={projectId} onChange={e => selectProject(e.target.value)}>
         <option value="">选择项目</option>{projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select><div className="row"><select aria-label="外观主题" value={appearance} onChange={event => {
+      </select><Btn disabled={busy} onClick={() => setManaging(true)}>项目管理</Btn></div>
+      <div className="row"><select aria-label="外观主题" value={appearance} onChange={event => {
         const value = event.target.value;
         if (value === 'follow' || isThemeId(value)) setAppearance(value);
       }}><option value="follow">跟随比格熊</option>{themeIds.map(id => <option key={id} value={id}>{themeMeta[id].label}</option>)}</select>
@@ -751,6 +754,25 @@ function App() {
           <Btn variant="ghost" disabled={!cancelAuto.current || cancelAuto.current.signal.aborted} onClick={cancelCorrection}>取消任务</Btn>}>
           <div className="stack" role="status">{phase}<progress /></div>
         </SubtitleDialog>}
+        {managing && <ProjectManager projects={projects} current={projectId} duration={duration}
+          busy={busy} dirty={dirty || draftDirty} close={() => setManaging(false)}
+          open={id => { setManaging(false); selectProject(id); }}
+          remove={async id => {
+            if (runningAction.current || (id === projectId && (dirty || draftDirty))) throw new Error('请先完成当前操作。');
+            runningAction.current = true;
+            setBusy(true);
+            try {
+              await api.deleteProject(id);
+              const remaining = projects.filter(item => item.id !== id);
+              setProjects(remaining);
+              setJobs(rows => rows.filter(item => item.projectId !== id));
+              if (id === projectId) {
+                switchProject(remaining[0]?.id ?? '');
+                setMediaPath(''); setMediaError(''); setPreview(''); setPage(0);
+              }
+              setNotice('项目已删除');
+            } finally { runningAction.current = false; setBusy(false); }
+          }} />}
         {jobToDelete && <NativeDialog title="清理任务" onClose={() => setJobToDelete(undefined)} className="small-dialog">
           <p>{jobToDelete.request.operation.kind === 'transcribe'
             ? '将删除该任务及关联的本地字幕、校订和整理稿。原始素材与手动导出的文件会保留。'

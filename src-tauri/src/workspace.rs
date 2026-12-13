@@ -378,14 +378,54 @@ impl Workspace {
         .collect()
     }
 
+    pub fn delete_project(&self, id: Uuid) -> AppResult<()> {
+        {
+            let mut db = self.database()?;
+            let tx = db.transaction().map_err(|e| e.to_string())?;
+            Self::load_project(&tx, id)?;
+            let project = id.to_string();
+            {
+                let mut query = tx.prepare("SELECT body FROM jobs WHERE project=?1")
+                    .map_err(|e| e.to_string())?;
+                let rows = query.query_map([&project], |row| row.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                for row in rows {
+                    let job: LocalJob = decode(&row.map_err(|e| e.to_string())?)?;
+                    if !Self::terminal(&job) {
+                        return Err("项目有未结束或状态未知的任务，请连接服务并等待任务结束后再删除。".into());
+                    }
+                }
+            }
+            for sql in [
+                "INSERT OR IGNORE INTO job_file_cleanup SELECT project,id FROM revisions WHERE project=?1",
+                "DELETE FROM drafts WHERE project=?1",
+                "DELETE FROM jobs WHERE project=?1",
+                "DELETE FROM revisions WHERE project=?1",
+                "DELETE FROM projects WHERE id=?1",
+            ] {
+                tx.execute(sql, [&project]).map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+        // Committed cleanup entries are retried on startup.
+        if let Err(error) = self.clean_job_files() {
+            eprintln!("Any2Text project cleanup pending: {error}");
+        }
+        Ok(())
+    }
+
+    fn terminal(job: &LocalJob) -> bool {
+        job.remote.as_ref().is_some_and(|remote|
+            matches!(remote.status.as_str(), "resultReady" | "failed" | "cancelled"))
+    }
+
     pub fn delete_job(&self, id: Uuid) -> AppResult<()> {
         {
             let mut db = self.database()?;
             let tx = db.transaction().map_err(|error| error.to_string())?;
             let job = Self::load_job(&tx, id)?;
             let project = job.project_id.to_string();
-            let terminal = |job: &LocalJob| job.remote.as_ref().is_some_and(|remote|
-                matches!(remote.status.as_str(), "resultReady" | "failed" | "cancelled"));
+            let terminal = Self::terminal;
             if !terminal(&job) {
                 return Err("只有已结束的任务可以清理。".into());
             }
@@ -510,7 +550,7 @@ impl Workspace {
         let receipt = remote.result.ok_or("服务结果待生成")?;
         verify_file(temp.path(), receipt.bytes, &receipt.sha256)?;
         let transcript: Transcript = read_file(temp.path())?;
-        validate_transcript(&transcript, &project)?;
+        validate_transcript(&transcript, &project.input)?;
         let attempt = remote.attempt_id;
         let revision = job
             .document
@@ -790,7 +830,7 @@ impl Workspace {
         let current = self.project(project)?;
         let revision = current.original.ok_or("项目还没有已取回的原文")?;
         let transcript = self.read_original(project, revision)?;
-        validate_transcript(&transcript, &current)?;
+        validate_transcript(&transcript, &current.input)?;
         Ok(transcript)
     }
 
@@ -884,7 +924,7 @@ impl Workspace {
             _ => return Err("找不到转写修订".into()),
         };
         let transcript = self.read_original(id, original)?;
-        validate_transcript(&transcript, &self.project(id)?)?;
+        validate_transcript(&transcript, &self.project(id)?.input)?;
         let mut entries: Vec<_> = transcript.segments.iter().map(Entry::from).collect();
         let mut review_groups = Vec::new();
         if revision != original {
@@ -1017,10 +1057,10 @@ impl Workspace {
     }
 }
 
-fn validate_transcript(transcript: &Transcript, project: &Project) -> AppResult<()> {
+pub(crate) fn validate_transcript(transcript: &Transcript, input: &Input) -> AppResult<()> {
     if transcript.schema_version != 1
-        || transcript.source_fingerprint != project.input.fingerprint
-        || transcript.duration_ms != project.input.duration_ms
+        || transcript.source_fingerprint != input.fingerprint
+        || transcript.duration_ms != input.duration_ms
         || transcript.time_origin != "sourceMedia"
         || !matches!(
             transcript.timing_quality.as_str(),
