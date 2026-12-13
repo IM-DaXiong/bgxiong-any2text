@@ -47,7 +47,7 @@ window.checkLogic=()=>{
 }
 function App(){
  const [draft,change]=useState(doc)
- return el(Review,{draft,change,doc,rawDoc:doc,dirty:draft!==doc,activeId:'0',stop(){},bindings:{},
+ return el(Review,{draft,change,doc,rawDoc:doc,dirty:draft!==doc,activeId:'0',select(){},stop(){},bindings:{},
    positionMs:0,revisions:[{id:'one',kind:'original'},{id:'two',kind:'correction'}]})
 }
 document.getElementById('root').style='display:flex;height:100vh'
@@ -65,7 +65,15 @@ createRoot(document.getElementById('root')).render(el(App))
             t.goto(base)
             def button(name):return t.get_by_role('button',name=name,exact=True)
             try:
+                if w<850:
+                    button('字幕列表').click()
+                    t.locator('[data-subtitle-row]').first.get_by_role('button').click()
                 button('预览自动分段').wait_for()
+                heading=t.locator('.subtitle-heading')
+                assert heading.locator('h2,label').count()==0
+                version=heading.get_by_role('combobox',name='文稿版本').bounding_box()
+                status=heading.get_by_role('status').bounding_box()
+                assert version['height']==status['height']==28 and version['y']==status['y']
                 assert t.evaluate('checkWorker()')==80
                 button('一键自动校订').click()
                 button('全自动校订 · 无法对齐时保留原分段').click()

@@ -28,7 +28,7 @@ input{width:100%;accent-color:#275ad2}.edge{position:absolute;touch-action:none}
 </style>
 <header><b>Any2Text</b>　字幕校对 <small class="wide">／　海岸访谈.wav</small><small class="push">交互样稿 · 模拟数据</small><button onclick="location.reload()">重新体验</button></header>
 <main><section><nav><b>字幕</b><small id="count"></small><time class="push">00:00 / 03:12</time></nav><div class="scroll" id="list"></div></section>
-<article><nav><b>校订</b><small id="version"></small><span class="push" id="status"></span></nav>
+<article><nav><strong id="version"></strong><span class="push" id="status"></span></nav>
 <div class="scroll pad"><div id="report"></div><div class="bar"><strong id="current"></strong><time id="stamp"></time></div>
 <div class="bar tools"><button onclick="insert()">插入换行</button><button onclick="splitRow()">在光标处拆段</button><button onclick="merge(-1)">合并上段</button><button onclick="merge(1)">合并下段</button><button onclick="undo()">撤销</button></div>
 <div class="field"><textarea id="edit" rows="5" aria-label="当前字幕"></textarea><div class="bar"><button aria-label="减小字号" onclick="zoom(-1)">−</button><small id="size">17</small><button aria-label="增大字号" onclick="zoom(1)">＋</button><small class="push" id="chars"></small></div></div>
@@ -55,7 +55,7 @@ function controls(){
  if(result&&(dirty||rev!==result.version))$('report').innerHTML=''
  groups=[...new Set(rows.filter(r=>r.wait).map(r=>r.id))]
  $('chars').textContent=$('edit').value.length+' 字'
- $('version').textContent=rev?'校订版 '+rev:'识别原文'
+ $('version').textContent=rev?'校订 · 版本 '+(rev+1):'识别原文'
  $('status').innerHTML=(dirty?'未保存':rev?'已保存':'识别完成')+(groups.length?'　<em>'+groups.length+' 组时间待复核</em>':'')
  let next=groups.length?'review':dirty?'save':rev?'export':'auto'
  $('actions').innerHTML=Object.entries({auto:'一键自动校订',preview:'预览自动分段',review:'复核时间',save:'保存校订',write:'整理成稿',export:'导出'}).map(([k,v])=>k==='review'&&!groups.length?'':'<button class="'+(k===next?'primary':'')+'" '+((k==='auto'&&dirty||k==='save'&&!dirty||k==='write'&&(dirty||groups.length))?'disabled':'')+' onclick="run(\''+k+'\')">'+v+'</button>').join('')

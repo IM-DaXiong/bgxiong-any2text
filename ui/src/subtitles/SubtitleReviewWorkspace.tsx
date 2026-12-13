@@ -24,6 +24,7 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
   bindings: ReturnType<typeof useSubtitleBindings>;
   reportError(reason: unknown): void;
 }) {
+  const [showList, setShowList] = useState(false);
   const [automatic, setAutomatic] = useState(false);
   const [full, setFull] = useState(false);
   const [model, setModel] = useState(false);
@@ -192,8 +193,12 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
   const pending = draft.reviewGroups.length;
   const emphasis = pending ? 'review' : dirty ? 'save' : !checked && doc.revision === doc.original && unchanged !== draft ? 'auto' : 'export';
   const variant = (id: string) => emphasis === id ? 'accent' as const : 'ghost' as const;
-  return <div className="subtitle-workspace" onCompositionStart={() => { composing.current = true; }}
+  return <div className="subtitle-workspace" data-list={showList} onCompositionStart={() => { composing.current = true; }}
     onCompositionEnd={() => { composing.current = false; }}>
+    <div className="subtitle-tabs" role="group" aria-label="字幕视图">
+      <Btn variant={showList?'accent':'ghost'} aria-pressed={showList} onClick={() => setShowList(true)}>字幕列表</Btn>
+      <Btn variant={!showList?'accent':'ghost'} aria-pressed={!showList} onClick={() => setShowList(false)}>校订字幕</Btn>
+    </div>
     <section className="panel subtitle-pane subtitle-list-pane">
       <h2>定位与字幕</h2>
       {media}
@@ -210,7 +215,7 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
             variant={entry.id === active?.id ? 'accent' : 'ghost'} aria-pressed={entry.id === active?.id}
             tabIndex={entry.id === active?.id || (filteredIndex < 0 || Math.floor(filteredIndex / PAGE_SIZE) !== currentPage) && entry === rows[0] ? 0 : -1}
             style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0,1fr)', textAlign: 'start', gap: 10, width: '100%', whiteSpace: 'normal' }}
-            onClick={() => select(entry.id, entryRange(draft, entry)?.startMs)}>
+            onClick={() => { select(entry.id, entryRange(draft, entry)?.startMs); setShowList(false); }}>
             <time>{entry.startMs !== undefined ? precise(entry.startMs) : '待复核'}</time><span>{entry.text}</span>
           </Btn>
         </div>)}
@@ -222,11 +227,11 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
       </div>}
     </section>
     <section className="panel subtitle-pane subtitle-edit-pane">
-      <div className="row subtitle-heading"><h2>校订</h2>
-        {revisions.length > 1 && <UiChromeSelect label="文稿版本" value={doc.revision}
+      <div className="subtitle-heading">
+        {revisions.length > 1 ? <UiChromeSelect label="文稿版本" hideLabel value={doc.revision}
           disabled={busy} onChange={event => checkout(event.target.value)}>
           {revisions.map((row, i) => <option key={row.id} value={row.id}>{row.kind === 'original' ? '识别原文' : '校订'} · 版本 {revisions.length - i}</option>)}
-        </UiChromeSelect>}
+        </UiChromeSelect> : <strong>{doc.revision === doc.original ? '识别原文' : '校订稿'}</strong>}
         <span role="status">{dirty ? '未保存' : doc.revision === doc.original ? '识别完成' : '已保存'}</span>
       </div>
       <div className="subtitle-edit-scroll stack">

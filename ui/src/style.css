@@ -96,11 +96,13 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflo
 .subtitle-pane audio { min-height: 38px; }
 .subtitle-rows { flex: 1 1 auto; min-height: 100px; overflow-y: auto; }
 .subtitle-text, .subtitle-rows span, .subtitle-boundary p, .subtitle-preview p { white-space: pre-wrap; overflow-wrap: anywhere; line-break: strict; min-width: 0; }
- .subtitle-edit-pane { overflow: hidden; }
+.subtitle-edit-pane { overflow: hidden; }
 .subtitle-edit-scroll { flex: 1 1 0 !important; min-height: 0; overflow: auto; padding: 3px; }
-.subtitle-heading { flex-wrap: nowrap; }
-.subtitle-heading > :last-child { margin-inline-start: auto; white-space: nowrap; }
-.subtitle-heading > :nth-child(2):not(span) { min-width: 0; max-width: 65%; }
+.subtitle-heading { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 12px; }
+.subtitle-heading > div { display: flex; align-items: center; min-width: 0; }
+.subtitle-heading select { min-height: 28px; height: 28px; }
+.subtitle-heading > strong, .subtitle-heading > [role=status] { display: flex; align-items: center; height: 28px; line-height: 20px; white-space: nowrap; }
+.subtitle-heading > [role=status] { color: var(--text2); }
 .subtitle-tools { gap: 4px; }
 .subtitle-tools button, .subtitle-footer button { min-height: 32px; padding: 4px 8px; }
 .subtitle-editor-shell { min-width: 0; }
@@ -140,11 +142,27 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflo
 .subtitle-edge[data-dir*=s]:is([data-dir*=w],[data-dir*=e]) { width: 18px; height: 18px; }
 @container (max-width: 599px) { .subtitle-preview { grid-template-columns: minmax(0,1fr); } }
 @media (max-height: 520px) { .subtitle-title, .subtitle-footer { padding-block: 6px; } }
+.subtitle-tabs { display: none; }
+.subtitle-tools button:enabled, .subtitle-footer button:enabled:not([data-ui-btn-variant="accent"]) { color: var(--text); }
+@media (max-width: 1100px) {
+  .subtitle-tools button, .subtitle-edit-pane > .subtitle-footer button { font-size: 13px; padding-inline: 6px; }
+}
 @media (max-width: 849px) {
-  .subtitle-shell { height: auto; }
-  .subtitle-edit-pane { height: calc(100dvh - 44px); min-height: 360px; }
-  .subtitle-workspace { grid-template-columns: minmax(0,1fr); }
-  .subtitle-rows { max-height: min(45dvh,360px); }
+  .subtitle-shell { min-height: 0; grid-template-rows: auto minmax(0,1fr); }
+  .subtitle-shell aside { padding: 4px 8px; min-width: 0; }
+  .subtitle-shell nav { flex-wrap: nowrap; overflow-x: auto; }
+  .subtitle-shell nav button { flex: none; padding: 3px 7px; }
+  .subtitle-shell header { padding: 4px 8px; gap: 4px; min-height: 0; }
+  .subtitle-shell header select { min-width: 0; width: 25%; padding: 4px; }
+  .subtitle-shell main { padding: 6px; }
+  .subtitle-workspace { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 6px; }
+  .subtitle-tabs { display: flex; gap: 6px; }
+  .subtitle-tabs button { flex: 1; min-height: 30px; }
+  .subtitle-workspace[data-list=false] .subtitle-list-pane,
+  .subtitle-workspace[data-list=true] .subtitle-edit-pane { display: none; }
+  .subtitle-workspace .subtitle-pane { padding: 8px; gap: 6px; }
+  .subtitle-edit-pane > .subtitle-footer { padding: 6px 0 0; }
+  .subtitle-shell .notice, .subtitle-shell .alert { max-height: 64px; overflow-y: auto; }
 }
 
 .small-dialog { width: min(460px, 94vw); max-height: 90dvh; overflow: auto; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
