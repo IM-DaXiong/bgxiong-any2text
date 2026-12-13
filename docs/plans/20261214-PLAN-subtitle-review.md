@@ -101,3 +101,9 @@ flowchart TD
 ### 2026-12-14 用户补充 · 版本栏对齐
 
 删除重复的「校订」标题及下拉框上方可见标签，保留文稿版本无障碍名称。单版本显示识别原文，多版本直接显示所选版本。选择器与状态同一行均高 28px。窄于 850px 时将列表和编辑改为双视图，默认进入编辑。完整前端加模拟 IPC 在 1280×850、1024×600、360×560 均能首屏看到操作栏。共享控件消费包已重新生成并同步安装摘要。
+
+### Windows 开发组件定向验收
+
+构建输入 969b09a5bd06d2b136e4b04be4ec61a77f9bdc9b，scripts/build-joint-component.ps1 及主仓 scripts/stage-any2text-component.ps1 -ValidateOnly 通过。dev-bgxiong-any2text/bgxiong-any2text.exe SHA256 423774a30cfa55ae14fdf0b3d80bd1e5b28aeaaa055882f2f72658190a955802。后续仅更新桌面用例和本记录。
+
+python scripts/verify-desktop.py --subtitle-review 使用独立临时数据目录、空服务注册目录和上述 EXE，七项通过，页面错误 0。合成字幕 82 段，验证全自动保存分界精确为 2360ms、切回原版本、已有未决组缺时间时拒绝全自动覆盖、跨页手动拆分、重载、循环试听和停止、逐组确认、SRT 导出、四个窗口尺寸、隔离任务清理和关闭。并非对实际音频质量的评估。真实云模型调用、断电和正式安装包仍未验。

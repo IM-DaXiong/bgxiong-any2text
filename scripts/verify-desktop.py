@@ -110,8 +110,12 @@ def seed_subtitle_review(workspace):
         audio.writeframes(bytes(sample_rate * seconds * 2))
     fingerprint = hashlib.sha256(media.read_bytes()).hexdigest()
     segments = [dict(id=f"s{i}", startMs=i * 1000, endMs=(i+1) * 1000, text=f"第{i}段甲。乙。") for i in range(82)]
+    phrase = ["我们第一次来到这座渔港的时候，天还没有亮。", "沿着防波堤往前走，远处的海面上已经有几艘满载鱼虾的小船陆续回来了。"]
+    segments[2]["text"] = "".join(phrase)
+    units = [dict(id=f"u{i}",startMs=start,endMs=end,text=text) for i,(start,end,text) in
+             enumerate([(2000,2360,phrase[0]),(2360,3000,phrase[1])])]
     transcript = dict(schemaVersion=1, sourceFingerprint=fingerprint, durationMs=seconds * 1000,
-        timeOrigin="sourceMedia", timingQuality="segmentTimed", provenance={}, segments=segments,
+        timeOrigin="sourceMedia", timingQuality="unitTimed", units=units, provenance={}, segments=segments,
         waveformPeaks=[0.2] * 40)
     payload = json.dumps(transcript, ensure_ascii=False).encode()
     (project_root / f"{revision}.json").write_bytes(payload)
@@ -141,6 +145,19 @@ def check_subtitle_review(page, args, checks):
     page.get_by_role("navigation").get_by_role("button", name="字幕校对").click()
     editor = page.get_by_label("当前字幕")
     expect(editor).to_have_text("第0段甲。乙。")
+    page.get_by_role("button", name="一键自动校订").click()
+    page.get_by_role("button", name="全自动校订 · 无法对齐时保留原分段").click()
+    page.get_by_role("button", name="开始校订").click()
+    report = page.get_by_text("全自动校订记录 · 已对齐 1 组", exact=True)
+    expect(report).to_be_visible()
+    auto = ipc(page, "document", {"projectId":project["id"], "original":False})
+    assert auto["entries"][2]["endMs"] == auto["entries"][3]["startMs"] == 2360
+    assert auto["report"]["source"] == project["correction"] and not auto["reviewGroups"]
+    report.click()
+    page.get_by_role("button", name="返回校订前版本").click()
+    expect(report).to_have_count(0)
+    assert ipc(page,"document",{"projectId":project["id"],"original":False})["revision"] == project["correction"]
+    checks.append("full mode saves exact unit boundaries and restores the previous correction")
     for term in ("第0段甲", "第81段甲"):
         search = page.get_by_role("searchbox", name="搜索字幕")
         search.fill(term)
@@ -151,11 +168,18 @@ def check_subtitle_review(page, args, checks):
         page.get_by_role("button", name="在光标处拆段").click()
         search.clear()
     page.get_by_role("button", name="保存校订").click()
-    expect(page.get_by_text("已保存 · 时间待复核", exact=True)).to_be_visible()
+    expect(page.locator(".subtitle-heading [role=status]")).to_have_text("已保存")
+    expect(page.get_by_role("button", name="复核时间（2 组）")).to_be_visible()
     saved = ipc(page, "document", {"projectId":project["id"], "original":False})
     assert len(saved["reviewGroups"]) == 2, saved["reviewGroups"]
     page.reload(wait_until="domcontentloaded")
     page.get_by_role("navigation").get_by_role("button", name="字幕校对").click()
+    page.get_by_role("button", name="一键自动校订").click()
+    page.get_by_role("button", name="全自动校订 · 无法对齐时保留原分段").click()
+    page.get_by_role("button", name="开始校订").click()
+    expect(page.get_by_text("已有分界缺少对应字词时间", exact=False)).to_be_visible()
+    assert ipc(page, "document", {"projectId":project["id"], "original":False}) == saved
+    checks.append("unverified existing splits block full automation without overwriting the revision")
     expect(page.get_by_role("button", name="复核当前段")).to_be_enabled()
     page.get_by_role("button", name="复核当前段").click()
     dialog = page.get_by_role("dialog")
@@ -168,14 +192,11 @@ def check_subtitle_review(page, args, checks):
     assert page.locator("audio").evaluate("(audio) => audio.paused")
     checks.append("bounded local playback loops only within the first review group and stops")
     page.screenshot(path=str(args.output / "review-current.png"))
-    dialog.get_by_role("button", name="认可此分界").click()
     dialog.get_by_role("button", name="确认时间").click()
     expect(dialog).to_have_count(0)
-    page.get_by_role("button", name="复核全部").click()
+    page.get_by_role("button", name="复核时间（1 组）").click()
     page.screenshot(path=str(args.output / "review-all.png"))
-    dialog.get_by_role("button", name="确认时间").click()
-    expect(dialog.get_by_role("alert")).to_be_visible()
-    dialog.get_by_role("button", name="认可此分界").click()
+    expect(dialog.get_by_role("button", name="确认时间")).to_be_enabled()
     dialog.get_by_role("button", name="确认时间").click()
     expect(dialog).to_have_count(0)
     page.get_by_role("button", name="保存校订").click()
@@ -322,7 +343,7 @@ def run(args):
                 page.get_by_label("当前字幕").fill("本地校订验收。")
                 expect(page.get_by_role("button", name="保存校订")).to_be_enabled()
                 page.get_by_role("button", name="保存校订").click()
-                expect(page.get_by_role("status")).to_contain_text("校订已保存")
+                expect(page.locator(".notice").filter(has_text="校订已保存")).to_be_visible()
                 revision_list = ipc(page, "revisions", {"projectId": project["id"]})
                 job = next(job for job in ipc(page, "jobs") if job["projectId"] == project["id"] and job["document"] == original["revision"])
                 ipc(page, "retrieve", {"requestId": job["request"]["clientRequestId"]})
