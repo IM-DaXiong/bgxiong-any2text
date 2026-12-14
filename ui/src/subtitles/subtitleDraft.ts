@@ -1,4 +1,4 @@
-import type { Correction, Document, ReviewGroup, SubtitleEntry, TimeRange } from '../api/any2text';
+import type { Correction, Document, ReviewGroup, SubtitleEntry, TimeRange, TimingChange, TimingOp } from '../api/any2text';
 
 export function fromDocument(document: Document): Correction {
   return { schemaVersion: 2, entries: document.entries, reviewGroups: document.reviewGroups };
@@ -143,4 +143,421 @@ export function confirm(draft: Correction, groups: ReviewGroup[]): Correction | 
       return range ? withTiming(entry, range) : entry;
     }),
     reviewGroups: draft.reviewGroups.filter(group => !reviewed.has(group.id)) };
+}
+
+export interface TimelineUnit {
+  id: string;
+  kind: 'entry' | 'reviewGroup';
+  entryIndices: number[];
+  sourceIds: string[];
+  startMs: number;
+  endMs: number;
+  text: string;
+  group?: ReviewGroup;
+}
+
+export function timelineUnits(draft: Correction, sourceOrder?: Map<string, number>): TimelineUnit[] {
+  const seenGroups = new Set<string>();
+  const units: TimelineUnit[] = [];
+  for (let i = 0; i < draft.entries.length; i++) {
+    const entry = draft.entries[i];
+    if (entry.reviewGroupId) {
+      if (seenGroups.has(entry.reviewGroupId)) continue;
+      seenGroups.add(entry.reviewGroupId);
+      const group = draft.reviewGroups.find(g => g.id === entry.reviewGroupId);
+      if (!group) continue;
+      const indices: number[] = [];
+      const srcSet = new Set<string>();
+      const texts: string[] = [];
+      for (let j = i; j < draft.entries.length; j++) {
+        if (draft.entries[j].reviewGroupId === group.id) {
+          indices.push(j);
+          texts.push(draft.entries[j].text);
+          for (const s of draft.entries[j].sourceIds) srcSet.add(s);
+        }
+      }
+      const sourceIds = [...srcSet];
+      if (sourceOrder) sourceIds.sort((a, b) => (sourceOrder.get(a) ?? 0) - (sourceOrder.get(b) ?? 0));
+      units.push({
+        id: group.id,
+        kind: 'reviewGroup',
+        entryIndices: indices,
+        sourceIds,
+        startMs: group.startMs,
+        endMs: group.endMs,
+        text: texts.join(' / '),
+        group,
+      });
+    } else if (entry.startMs !== undefined && entry.endMs !== undefined) {
+      units.push({
+        id: entry.id,
+        kind: 'entry',
+        entryIndices: [i],
+        sourceIds: entry.sourceIds,
+        startMs: entry.startMs,
+        endMs: entry.endMs,
+        text: entry.text,
+      });
+    }
+  }
+  return units;
+}
+
+export interface TimingEditResult {
+  next?: Correction;
+  changes?: TimingChange[];
+  error?: string;
+  conflictIndex?: number;
+  validRange?: [number, number];
+}
+
+function applyUnitTiming(draft: Correction, unit: TimelineUnit, startMs: number, endMs: number): Correction {
+  if (unit.kind === 'reviewGroup' && unit.group) {
+    const delta = startMs - unit.startMs;
+    return {
+      ...draft,
+      reviewGroups: draft.reviewGroups.map(g => g.id === unit.id ? {
+        ...g,
+        startMs,
+        endMs,
+        boundaries: g.boundaries.map(b => ({
+          ...b,
+          suggestedMs: Math.min(endMs - 1, Math.max(startMs + 1, b.suggestedMs + delta)),
+        })),
+      } : g),
+    };
+  }
+  return {
+    ...draft,
+    entries: draft.entries.map(e => e.id === unit.id ? withTiming(e, { startMs, endMs }) : e),
+  };
+}
+
+export function moveUnit(
+  draft: Correction,
+  targetId: string,
+  deltaMs: number,
+  durationMs: number,
+  op: TimingOp = 'move',
+  sourceOrder?: Map<string, number>,
+): TimingEditResult {
+  const delta = Math.round(deltaMs);
+  if (!Number.isSafeInteger(delta) || delta === 0) return { next: draft, changes: [] };
+  const units = timelineUnits(draft, sourceOrder);
+  const idx = units.findIndex(u => u.id === targetId);
+  if (idx < 0) return { error: '找不到目标字幕' };
+  const unit = units[idx];
+  const prev = units[idx - 1];
+  const nextU = units[idx + 1];
+  // Allow preserving existing historical overlap, disallow new overlap or crossing
+  const prevOverlap = prev ? Math.max(0, prev.endMs - unit.startMs) : 0;
+  const nextOverlap = nextU ? Math.max(0, unit.endMs - nextU.startMs) : 0;
+  const minStart = prev ? Math.max(prev.startMs, prev.endMs - prevOverlap) : 0;
+  const maxEnd = nextU ? Math.min(nextU.endMs, nextU.startMs + nextOverlap) : durationMs;
+  const minDelta = minStart - unit.startMs;
+  const maxDelta = maxEnd - unit.endMs;
+  const newStart = unit.startMs + delta;
+  const newEnd = unit.endMs + delta;
+  if (newStart < minStart) {
+    return {
+      error: prev ? `不能跨越或重叠第 ${prev.entryIndices[0] + 1} 段` : '开始时间不能早于 00:00:00.000',
+      conflictIndex: prev?.entryIndices[0],
+      validRange: [minDelta, maxDelta],
+    };
+  }
+  if (newEnd > maxEnd) {
+    return {
+      error: nextU ? `不能跨越或重叠第 ${nextU.entryIndices[0] + 1} 段` : '结束时间超出素材时长',
+      conflictIndex: nextU?.entryIndices[0],
+      validRange: [minDelta, maxDelta],
+    };
+  }
+  const change: TimingChange = {
+    targetId: unit.id,
+    targetKind: unit.kind,
+    sourceIds: unit.sourceIds,
+    op,
+    before: { startMs: unit.startMs, endMs: unit.endMs },
+    after: { startMs: newStart, endMs: newEnd },
+  };
+  return { next: applyUnitTiming(draft, unit, newStart, newEnd), changes: [change] };
+}
+
+export function trimUnit(
+  draft: Correction,
+  targetId: string,
+  side: 'start' | 'end',
+  targetMs: number,
+  durationMs: number,
+  sourceOrder?: Map<string, number>,
+): TimingEditResult {
+  const value = Math.round(targetMs);
+  if (!Number.isSafeInteger(value)) return { error: '时间值无效' };
+  const units = timelineUnits(draft, sourceOrder);
+  const idx = units.findIndex(u => u.id === targetId);
+  if (idx < 0) return { error: '找不到目标字幕' };
+  const unit = units[idx];
+  const prev = units[idx - 1];
+  const nextU = units[idx + 1];
+  const prevOverlap = prev ? Math.max(0, prev.endMs - unit.startMs) : 0;
+  const nextOverlap = nextU ? Math.max(0, unit.endMs - nextU.startMs) : 0;
+  if (side === 'start') {
+    const minStart = prev ? Math.max(prev.startMs, prev.endMs - prevOverlap) : 0;
+    const maxStart = unit.endMs - 1;
+    if (value < minStart || value > maxStart) {
+      return {
+        error: `开始时间可用范围：${minStart}–${maxStart} ms`,
+        conflictIndex: value < minStart ? prev?.entryIndices[0] : unit.entryIndices[0],
+        validRange: [minStart, maxStart],
+      };
+    }
+    if (value === unit.startMs) return { next: draft, changes: [] };
+    const change: TimingChange = {
+      targetId: unit.id,
+      targetKind: unit.kind,
+      sourceIds: unit.sourceIds,
+      op: 'trimStart',
+      before: { startMs: unit.startMs, endMs: unit.endMs },
+      after: { startMs: value, endMs: unit.endMs },
+    };
+    return { next: applyUnitTiming(draft, unit, value, unit.endMs), changes: [change] };
+  }
+  const minEnd = unit.startMs + 1;
+  const maxEnd = nextU ? Math.min(nextU.endMs, nextU.startMs + nextOverlap) : durationMs;
+  if (value < minEnd || value > maxEnd) {
+    return {
+      error: `结束时间可用范围：${minEnd}–${maxEnd} ms`,
+      conflictIndex: value > maxEnd ? nextU?.entryIndices[0] : unit.entryIndices[0],
+      validRange: [minEnd, maxEnd],
+    };
+  }
+  if (value === unit.endMs) return { next: draft, changes: [] };
+  const change: TimingChange = {
+    targetId: unit.id,
+    targetKind: unit.kind,
+    sourceIds: unit.sourceIds,
+    op: 'trimEnd',
+    before: { startMs: unit.startMs, endMs: unit.endMs },
+    after: { startMs: unit.startMs, endMs: value },
+  };
+  return { next: applyUnitTiming(draft, unit, unit.startMs, value), changes: [change] };
+}
+
+export function adjustJoinEdge(
+  draft: Correction,
+  leftId: string,
+  rightId: string,
+  targetMs: number,
+  durationMs: number,
+  sourceOrder?: Map<string, number>,
+): TimingEditResult {
+  const value = Math.round(targetMs);
+  if (!Number.isSafeInteger(value)) return { error: '时间值无效' };
+  const units = timelineUnits(draft, sourceOrder);
+  const leftIdx = units.findIndex(u => u.id === leftId);
+  if (leftIdx < 0 || units[leftIdx + 1]?.id !== rightId) return { error: '找不到相邻公共分界' };
+  const left = units[leftIdx];
+  const right = units[leftIdx + 1];
+  if (left.kind !== 'entry' || right.kind !== 'entry') return { error: '待复核组请先复核分界' };
+  const minMs = left.startMs + 1;
+  const maxMs = Math.min(durationMs, right.endMs - 1);
+  if (value < minMs || value > maxMs) {
+    return { error: `公共分界可用范围：${minMs}–${maxMs} ms`, validRange: [minMs, maxMs] };
+  }
+  if (value === left.endMs && value === right.startMs) return { next: draft, changes: [] };
+  const changes: TimingChange[] = [
+    {
+      targetId: left.id,
+      targetKind: 'entry',
+      sourceIds: left.sourceIds,
+      op: 'joinEdge',
+      before: { startMs: left.startMs, endMs: left.endMs },
+      after: { startMs: left.startMs, endMs: value },
+    },
+    {
+      targetId: right.id,
+      targetKind: 'entry',
+      sourceIds: right.sourceIds,
+      op: 'joinEdge',
+      before: { startMs: right.startMs, endMs: right.endMs },
+      after: { startMs: value, endMs: right.endMs },
+    },
+  ];
+  let next = applyUnitTiming(draft, left, left.startMs, value);
+  next = applyUnitTiming(next, right, value, right.endMs);
+  return { next, changes };
+}
+
+export function setReviewBoundaryAt(
+  draft: Correction,
+  groupId: string,
+  boundaryIndex: number,
+  targetMs: number,
+): { next?: Correction; error?: string } {
+  const group = draft.reviewGroups.find(g => g.id === groupId);
+  if (!group || boundaryIndex < 0 || boundaryIndex >= group.boundaries.length) {
+    return { error: '找不到待复核分界' };
+  }
+  const value = Math.round(targetMs);
+  const minMs = (group.boundaries[boundaryIndex - 1]?.suggestedMs ?? group.startMs) + 1;
+  const maxMs = (group.boundaries[boundaryIndex + 1]?.suggestedMs ?? group.endMs) - 1;
+  if (value < minMs || value > maxMs) {
+    return { error: '请先把播放头移到两段的时间范围内' };
+  }
+  const updatedGroup: ReviewGroup = {
+    ...group,
+    boundaries: group.boundaries.map((b, i) => i === boundaryIndex ? { suggestedMs: value, ready: false } : b),
+  };
+  return {
+    next: {
+      ...draft,
+      reviewGroups: draft.reviewGroups.map(g => g.id === groupId ? updatedGroup : g),
+    },
+  };
+}
+
+export function approveReviewBoundary(
+  draft: Correction,
+  groupId: string,
+  boundaryIndex: number,
+): { next?: Correction; confirmedGroup?: boolean; error?: string } {
+  const group = draft.reviewGroups.find(g => g.id === groupId);
+  if (!group || boundaryIndex < 0 || boundaryIndex >= group.boundaries.length) {
+    return { error: '找不到待复核分界' };
+  }
+  const updatedGroup: ReviewGroup = {
+    ...group,
+    boundaries: group.boundaries.map((b, i) => i === boundaryIndex ? { ...b, ready: true } : b),
+  };
+  const allReady = updatedGroup.boundaries.every(b => b.ready);
+  if (allReady) {
+    const finalized = confirm(draft, [updatedGroup]);
+    if (!finalized) return { error: '分界时间无效，请调整后再确认' };
+    return { next: finalized, confirmedGroup: true };
+  }
+  return {
+    next: {
+      ...draft,
+      reviewGroups: draft.reviewGroups.map(g => g.id === groupId ? updatedGroup : g),
+    },
+    confirmedGroup: false,
+  };
+}
+
+export interface BatchShiftPlan {
+  startIndex: number;
+  endIndex: number;
+  expandedStartIndex: number;
+  expandedEndIndex: number;
+  splitsReviewGroup: boolean;
+  count: number;
+  validRange: [number, number];
+  firstBefore?: TimeRange;
+  firstAfter?: TimeRange;
+  lastBefore?: TimeRange;
+  lastAfter?: TimeRange;
+  conflictIndex?: number;
+  error?: string;
+  next?: Correction;
+  changes?: TimingChange[];
+}
+
+export function planBatchShift(
+  draft: Correction,
+  startIndex: number,
+  endIndex: number,
+  deltaMs: number,
+  durationMs: number,
+  op: TimingOp = 'batchShift',
+  sourceOrder?: Map<string, number>,
+): BatchShiftPlan {
+  const lo = Math.max(0, Math.min(startIndex, endIndex));
+  const hi = Math.min(draft.entries.length - 1, Math.max(startIndex, endIndex));
+  const units = timelineUnits(draft, sourceOrder);
+  const touchedUnits = units.filter(u => u.entryIndices.some(idx => idx >= lo && idx <= hi));
+  const expandedStartIndex = touchedUnits[0]?.entryIndices[0] ?? lo;
+  const expandedEndIndex = touchedUnits.at(-1)?.entryIndices.at(-1) ?? hi;
+  const splitsReviewGroup = expandedStartIndex !== lo || expandedEndIndex !== hi;
+
+  if (!touchedUnits.length) {
+    return { startIndex: lo, endIndex: hi, expandedStartIndex, expandedEndIndex, splitsReviewGroup, count: 0, validRange: [0, 0], error: '当前范围没有可平移的字幕' };
+  }
+
+  const firstUnitIdx = units.indexOf(touchedUnits[0]);
+  const lastUnitIdx = units.indexOf(touchedUnits[touchedUnits.length - 1]);
+  const prev = units[firstUnitIdx - 1];
+  const nextU = units[lastUnitIdx + 1];
+
+  const firstUnit = touchedUnits[0];
+  const lastUnit = touchedUnits[touchedUnits.length - 1];
+  const prevOverlap = prev ? Math.max(0, prev.endMs - firstUnit.startMs) : 0;
+  const nextOverlap = nextU ? Math.max(0, lastUnit.endMs - nextU.startMs) : 0;
+
+  let minDelta = prev ? Math.max(prev.startMs, prev.endMs - prevOverlap) - firstUnit.startMs : -firstUnit.startMs;
+  let maxDelta = nextU ? Math.min(nextU.endMs, nextU.startMs + nextOverlap) - lastUnit.endMs : durationMs - lastUnit.endMs;
+  for (const u of touchedUnits) {
+    minDelta = Math.max(minDelta, -u.startMs);
+    maxDelta = Math.min(maxDelta, durationMs - u.endMs);
+  }
+
+  const firstBefore = { startMs: firstUnit.startMs, endMs: firstUnit.endMs };
+  const lastBefore = { startMs: lastUnit.startMs, endMs: lastUnit.endMs };
+  const count = expandedEndIndex - expandedStartIndex + 1;
+
+  if (splitsReviewGroup) {
+    return {
+      startIndex: lo, endIndex: hi, expandedStartIndex, expandedEndIndex, splitsReviewGroup, count,
+      validRange: [minDelta, maxDelta], firstBefore, lastBefore,
+      error: `所选范围截断了待复核组，请扩展至第 ${expandedStartIndex + 1}–${expandedEndIndex + 1} 段`,
+    };
+  }
+  if (!Number.isInteger(deltaMs) || deltaMs === 0) {
+    return {
+      startIndex: lo, endIndex: hi, expandedStartIndex, expandedEndIndex, splitsReviewGroup, count,
+      validRange: [minDelta, maxDelta], firstBefore, lastBefore,
+      error: '请输入非零整数毫秒',
+    };
+  }
+  if (deltaMs < minDelta) {
+    return {
+      startIndex: lo, endIndex: hi, expandedStartIndex, expandedEndIndex, splitsReviewGroup, count,
+      validRange: [minDelta, maxDelta], firstBefore, lastBefore,
+      conflictIndex: prev ? prev.entryIndices[0] : firstUnit.entryIndices[0],
+      error: prev ? `提前量过大，将与第 ${prev.entryIndices[0] + 1} 段重叠（可用范围 ${minDelta} 至 +${maxDelta} ms）` : `偏移超出素材起点（可用范围 ${minDelta} 至 +${maxDelta} ms）`,
+    };
+  }
+  if (deltaMs > maxDelta) {
+    return {
+      startIndex: lo, endIndex: hi, expandedStartIndex, expandedEndIndex, splitsReviewGroup, count,
+      validRange: [minDelta, maxDelta], firstBefore, lastBefore,
+      conflictIndex: nextU ? nextU.entryIndices[0] : lastUnit.entryIndices[0],
+      error: nextU ? `延后量过大，将与第 ${nextU.entryIndices[0] + 1} 段重叠（可用范围 ${minDelta} 至 +${maxDelta} ms）` : `偏移超出素材终点（可用范围 ${minDelta} 至 +${maxDelta} ms）`,
+    };
+  }
+
+  let next = draft;
+  const changes: TimingChange[] = [];
+  for (const unit of touchedUnits) {
+    const newStart = unit.startMs + deltaMs;
+    const newEnd = unit.endMs + deltaMs;
+    next = applyUnitTiming(next, unit, newStart, newEnd);
+    changes.push({
+      targetId: unit.id,
+      targetKind: unit.kind,
+      sourceIds: unit.sourceIds,
+      op,
+      before: { startMs: unit.startMs, endMs: unit.endMs },
+      after: { startMs: newStart, endMs: newEnd },
+    });
+  }
+  return {
+    startIndex: lo, endIndex: hi, expandedStartIndex, expandedEndIndex, splitsReviewGroup, count,
+    validRange: [minDelta, maxDelta],
+    firstBefore,
+    firstAfter: { startMs: firstUnit.startMs + deltaMs, endMs: firstUnit.endMs + deltaMs },
+    lastBefore,
+    lastAfter: { startMs: lastUnit.startMs + deltaMs, endMs: lastUnit.endMs + deltaMs },
+    next,
+    changes,
+  };
 }

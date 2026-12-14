@@ -1,5 +1,5 @@
 """Exercise production React components with generated subtitles on a local Vite server."""
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 from pathlib import Path
 import tempfile
 import subprocess, socket, time, urllib.request
@@ -46,9 +46,17 @@ window.checkLogic=()=>{
  run([],true).result.entries.length,run(bad,true).retained,run(times.reverse(),true).retained]
 }
 function App(){
- const [draft,change]=useState(doc)
- return el(Review,{draft,change,doc,rawDoc:doc,dirty:draft!==doc,activeId:'0',select(){},stop(){},bindings:{},
-   positionMs:0,revisions:[{id:'one',kind:'original'},{id:'two',kind:'correction'}]})
+ const [draft,setDraft]=useState(doc)
+ const [activeId,setActiveId]=useState('0')
+ const [pos,setPos]=useState(4500)
+ const [hist,setHist]=useState([])
+ const [redoList,setRedoList]=useState([])
+ const change=(next,id=activeId)=>{setHist(h=>[...h,{draft,activeId}]);setRedoList([]);setDraft(next);setActiveId(id)}
+ const undo=()=>{if(!hist.length)return;const prev=hist[hist.length-1];setHist(h=>h.slice(0,-1));setRedoList(r=>[...r,{draft,activeId}]);setDraft(prev.draft);setActiveId(prev.activeId)}
+ const redo=()=>{if(!redoList.length)return;const nxt=redoList[redoList.length-1];setRedoList(r=>r.slice(0,-1));setHist(h=>[...h,{draft,activeId}]);setDraft(nxt.draft);setActiveId(nxt.activeId)}
+ return el(Review,{draft,change,undo,redo,canUndo:hist.length>0,canRedo:redoList.length>0,doc,rawDoc:doc,dirty:draft!==doc,activeId,durationMs:800000,
+   select(id,t){setActiveId(id);if(t!==undefined)setPos(t)},stop(){},play(){},seekPlayback(ms){setPos(ms)},bindings:{},
+   positionMs:pos,revisions:[{id:'one',kind:'original'},{id:'two',kind:'correction'}]})
 }
 document.getElementById('root').style='display:flex;height:100vh'
 createRoot(document.getElementById('root')).render(el(App))
@@ -111,6 +119,54 @@ createRoot(document.getElementById('root')).render(el(App))
                 button('取消').click()
                 button('放弃调整').click()
                 dialog.wait_for(state='hidden')
+                # Verify splitter drag, keyboard resize, double-click reset on wide viewports
+                if w >= 850:
+                    sep = t.get_by_role('separator', name='调整左右栏宽度')
+                    sep_box = sep.bounding_box()
+                    assert sep_box is not None
+                    before_left = t.locator('.subtitle-list-pane').bounding_box()['width']
+                    t.mouse.move(sep_box['x'] + sep_box['width'] / 2, sep_box['y'] + 40)
+                    t.mouse.down()
+                    t.mouse.move(sep_box['x'] + 60, sep_box['y'] + 40, steps=4)
+                    t.mouse.up()
+                    after_left = t.locator('.subtitle-list-pane').bounding_box()['width']
+                    assert after_left > before_left + 10, (before_left, after_left)
+                    sep.dblclick()
+                    reset_left = t.locator('.subtitle-list-pane').bounding_box()['width']
+                    assert abs(reset_left - before_left) < 8, (before_left, reset_left)
+                    sep.focus()
+                    t.keyboard.press('ArrowRight')
+                    kb_left = t.locator('.subtitle-list-pane').bounding_box()['width']
+                    assert kb_left > reset_left + 5, (reset_left, kb_left)
+                    sep.dblclick()
+                # Entry 0 is currently in a pending review group from '应用分段': test inline boundary + confirm
+                button('在播放头设分界').click()
+                button('确认此分界').click()
+                # Undo back to initial doc (3 steps when pos was 4500, 2 steps on 640px where pos was 0 and boundary-at-0 was rejected)
+                while button('撤销').is_enabled():
+                    button('撤销').click()
+                # Verify editable timing input, pin-to-playhead, undo/redo, and batch shift
+                start_in = t.get_by_label('开始时间')
+                start_in.fill('00:00:00.500')
+                start_in.press('Enter')
+                expect(start_in).to_have_value('00:00:00.500')
+                button('撤销').click()
+                expect(start_in).to_have_value('00:00:00.000')
+                button('重做').click()
+                expect(start_in).to_have_value('00:00:00.500')
+                button('撤销').click()
+                expect(start_in).to_have_value('00:00:00.000')
+                # Batch shift: out-of-bounds rejected, valid shift applied & single undo
+                button('平移字幕').click()
+                shift_input = t.get_by_label('偏移量（毫秒）')
+                shift_input.fill('-500')
+                expect(button('确认平移')).to_be_disabled()
+                shift_input.fill('500')
+                expect(button('确认平移')).to_be_enabled()
+                button('确认平移').click()
+                expect(start_in).to_have_value('00:00:00.500')
+                button('撤销').click()
+                expect(start_in).to_have_value('00:00:00.000')
                 assert not errors,errors
             finally:
                 if errors: print(errors)

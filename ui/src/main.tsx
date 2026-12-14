@@ -13,7 +13,7 @@ import { StandaloneTextModelPicker, freezeTextChoice, type StandaloneTextModel, 
 import { SubtitleReviewWorkspace } from './subtitles/SubtitleReviewWorkspace';
 import { entryRange, fromDocument } from './subtitles/subtitleDraft';
 import { useSubtitleBindings } from './subtitles/useSubtitleShortcuts';
-import type { Correction, TimeRange } from './api/any2text';
+import type { Correction, TimeRange, TimingChange } from './api/any2text';
 import '@bgxiong/standalone-chrome/style.css';
 import { WindowTitleBar } from './WindowTitleBar';
 import './bigbear-theme.css';
@@ -68,9 +68,14 @@ function App() {
   const [rawDoc, setRawDoc] = useState<Document>();
   const [revisions, setRevisions] = useState<DocumentRevision[]>([]);
   const [edited, setEdited] = useState<Correction>();
+  const [timingChanges, setTimingChanges] = useState<TimingChange[]>([]);
+  const [timingNotice, setTimingNotice] = useState('');
+  const pendingSaveRequestId = useRef<string | undefined>(undefined);
+  const pointerBusyRef = useRef(false);
   const [jobToDelete, setJobToDelete] = useState<LocalJob>();
   const [pendingDeparture, setPendingDeparture] = useState<(savedRevision?: string) => void>();
-  const history = useRef<{ draft: Correction; activeId: string; typing?: string }[]>([]);
+  const history = useRef<{ draft: Correction; timingChanges: TimingChange[]; activeId: string; typing?: string }[]>([]);
+  const redoStack = useRef<{ draft: Correction; timingChanges: TimingChange[]; activeId: string }[]>([]);
   const [activeId, setActiveId] = useState('');
   const [revealId, setRevealId] = useState('');
   const [mediaPath, setMediaPath] = useState('');
@@ -140,7 +145,8 @@ function App() {
 
   const switchProject = (id: string) => {
     stopReviewPlayback(); nextSeek.current = undefined;
-    setEdited(undefined); history.current = [];
+    setEdited(undefined); setTimingChanges([]); setTimingNotice(''); pendingSaveRequestId.current = undefined;
+    history.current = []; redoStack.current = [];
     setProjectId(id); setError(''); setDoc(undefined); setRawDoc(undefined); setCandidateId('');
     setCandidates([]); setRevisions([]); setActiveId('');
   };
@@ -418,19 +424,47 @@ function App() {
       setPositionMs(ms);
     }
   };
-  const changeDraft = (next: Correction, id = activeId, coalesce = false) => {
+  const changeDraft = (
+    next: Correction,
+    id = activeId,
+    coalesce = false,
+    addedTimingChanges?: TimingChange[],
+    message?: string,
+  ) => {
     if (!draft || next === draft) return;
     if (!coalesce || history.current.at(-1)?.typing !== id) {
-      history.current.push({ draft, activeId, typing: coalesce ? id : undefined });
+      history.current.push({ draft, timingChanges, activeId, typing: coalesce ? id : undefined });
     }
+    redoStack.current = [];
+    pendingSaveRequestId.current = undefined;
     setEdited(next);
+    if (addedTimingChanges?.length) {
+      setTimingChanges(prev => [...prev, ...addedTimingChanges]);
+    }
+    if (message !== undefined) setTimingNotice(message);
     setActiveId(id);
   };
   const undoDraft = () => {
     const previous = history.current.pop();
-    if (!previous || !doc) return;
-    setEdited(previous.draft.entries === doc.entries && previous.draft.reviewGroups === doc.reviewGroups ? undefined : previous.draft);
+    if (!previous || !doc || !draft) return;
+    redoStack.current.push({ draft, timingChanges, activeId });
+    pendingSaveRequestId.current = undefined;
+    const isClean = previous.draft.entries === doc.entries && previous.draft.reviewGroups === doc.reviewGroups;
+    setEdited(isClean ? undefined : previous.draft);
+    setTimingChanges(previous.timingChanges);
     setActiveId(previous.activeId);
+    setTimingNotice('已撤销');
+  };
+  const redoDraft = () => {
+    const nextSnap = redoStack.current.pop();
+    if (!nextSnap || !doc || !draft) return;
+    history.current.push({ draft, timingChanges, activeId });
+    pendingSaveRequestId.current = undefined;
+    const isClean = nextSnap.draft.entries === doc.entries && nextSnap.draft.reviewGroups === doc.reviewGroups;
+    setEdited(isClean ? undefined : nextSnap.draft);
+    setTimingChanges(nextSnap.timingChanges);
+    setActiveId(nextSnap.activeId);
+    setTimingNotice('已重做');
   };
   const [phase, setPhase] = useState('');
   const [checkedRevision, setCheckedRevision] = useState('');
@@ -505,8 +539,9 @@ function App() {
       },job?.request.clientRequestId);
       setCheckedRevision(saved.revision);
       if (owner === projectId) {
-        history.current = [];
-        setDoc(saved); setEdited(undefined); setActiveId(saved.entries[0]?.id ?? '');
+        history.current = []; redoStack.current = [];
+        setDoc(saved); setEdited(undefined); setTimingChanges([]); setTimingNotice(''); pendingSaveRequestId.current = undefined;
+        setActiveId(saved.entries[0]?.id ?? '');
         setRevisions(await api.revisions(owner));
       } else switchProject(owner);
       await loadProjects();
@@ -522,9 +557,21 @@ function App() {
   };
   const persistSubtitle = async () => {
     if (!dirty || !doc || !draft) return;
-    const saved = await api.saveSubtitleRevision(projectId, doc.revision, draft);
+    const reqId = pendingSaveRequestId.current ?? crypto.randomUUID();
+    pendingSaveRequestId.current = reqId;
+    const saved = await api.saveSubtitleRevision(
+      projectId,
+      doc.revision,
+      draft,
+      timingChanges.length ? timingChanges : undefined,
+      reqId,
+    );
+    pendingSaveRequestId.current = undefined;
     setDoc(saved);
     setEdited(current => current === draft ? undefined : current);
+    setTimingChanges([]);
+    setTimingNotice('');
+    redoStack.current = [];
     for (const snapshot of history.current) snapshot.typing = undefined;
     setRevisions(await api.revisions(projectId)); await loadProjects();
     setNotice('校订已保存');
@@ -539,7 +586,8 @@ function App() {
     await api.checkout(projectId, revision, savedRevision ?? doc.revision);
     const [updated, raw] = await Promise.all([api.document(projectId), api.document(projectId, true)]);
     setDoc(updated); setRawDoc(raw); setActiveId(''); setEdited(undefined);
-    history.current = [];
+    setTimingChanges([]); setTimingNotice(''); pendingSaveRequestId.current = undefined;
+    history.current = []; redoStack.current = [];
     await loadProjects();
   }));
   const requestWindowClose = useCallback(() => {
@@ -674,19 +722,32 @@ function App() {
         {(page === 2 || page === 4) && timingReview && <p className="notice" role="status">{timingReview.message}</p>}
         {page === 2 && (!doc || !draft ? <p className="muted">请打开已取回原文的项目。</p> :
           <SubtitleReviewWorkspace key={projectId + ':' + doc.original} draft={draft} doc={doc} rawDoc={rawDoc}
+            durationMs={project?.input.durationMs ?? 0}
             textPicker={textPicker} checked={checkedRevision === doc.revision} modelAvailable={!!serviceMatches && !!capabilities?.operations.includes('subtitleCorrect')}
             automate={(full,model) => void action(() => automate(full,model))}
-            activeId={activeId} revealId={revealId} select={seek} change={changeDraft} undo={undoDraft} canUndo={history.current.length > 0}
+            activeId={activeId} revealId={revealId} select={seek} change={changeDraft} undo={undoDraft} redo={redoDraft}
+            canUndo={history.current.length > 0} canRedo={redoStack.current.length > 0}
+            pointerBusyRef={pointerBusyRef} timingNotice={timingNotice}
             dirty={dirty} busy={busy} revisions={revisions} checkout={checkoutSubtitle} save={() => void action(async () => { await persistSubtitle(); })}
             organize={() => setPage(3)} exportPage={() => setPage(4)} play={playReview} stop={stopReviewPlayback} seekPlayback={seekWithinReview} positionMs={positionMs}
             bindings={bindings} reportError={reason => setError(String(reason))} media={<>
-            <SubtitlePlayer key={mediaSource} player={player} source={mediaSource}
+            <SubtitlePlayer key={mediaSource} projectId={projectId} player={player} source={mediaSource}
               audio={/\.(wav|mp3|m4a|aac|flac|ogg)$/i.test(mediaPath)} peaks={doc.waveformPeaks ?? []}
               position={positionMs} length={project?.input.durationMs ?? 0} format={duration}
+              draft={draft} sourceOrder={new Map(rawDoc?.entries.map((entry, i) => [entry.id, i]))}
+              activeId={activeId} pointerBusyRef={pointerBusyRef}
               track={trackPosition} ready={mediaReady} fail={setMediaError}
+              selectEntry={id => setActiveId(id)}
+              commitTiming={(next, changes, focusMs, message) => {
+                changeDraft(next, activeId, false, changes, message);
+                if (focusMs !== undefined) seekWithinReview(focusMs);
+              }}
+              statusMessage={setTimingNotice}
               seek={ms => {
-                const segment = draft.entries.findLast(item => (entryRange(draft, item)?.startMs ?? Infinity) <= ms);
-                seek(segment?.id ?? draft.entries[0]?.id ?? '', ms);
+                stopReviewPlayback();
+                setPositionMs(ms);
+                if (player.current && player.current.readyState > 0) player.current.currentTime = ms / 1000;
+                else nextSeek.current = ms;
               }}
               relocate={<Btn variant="ghost" disabled={busy} onClick={() => void action(async () => {
                 const path = await open({ multiple: false, filters: mediaFilters });
@@ -803,7 +864,8 @@ function App() {
               window.setTimeout(() => pendingDeparture(savedRevision), 0);
             })}>保存后继续</Btn>
             <Btn variant="danger" disabled={busy} onClick={() => {
-              setEdited(undefined); setDraftChanges({}); history.current = [];
+              setEdited(undefined); setTimingChanges([]); setTimingNotice(''); pendingSaveRequestId.current = undefined;
+              setDraftChanges({}); history.current = []; redoStack.current = [];
               setPendingDeparture(undefined); pendingDeparture();
             }}>放弃修改</Btn>
             <Btn variant="ghost" onClick={() => setPendingDeparture(undefined)}>返回编辑</Btn>

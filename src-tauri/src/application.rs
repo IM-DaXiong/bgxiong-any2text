@@ -13,6 +13,7 @@ use crate::workspace::{Candidate, Document, DocumentRevision, LocalJob, Project,
 
 pub struct Application {
     pub workspace: Workspace,
+    pub waveform: Arc<crate::waveform::WaveformCache>,
     provider: Arc<dyn ServiceProvider>,
     connected: AtomicBool,
     job_operations: Mutex<()>,
@@ -22,6 +23,7 @@ impl Application {
     pub fn new(workspace: Workspace, provider: Arc<dyn ServiceProvider>) -> Self {
         Self {
             workspace,
+            waveform: Arc::new(crate::waveform::WaveformCache::new()),
             provider,
             connected: AtomicBool::new(false),
             job_operations: Mutex::new(()),
@@ -158,6 +160,43 @@ pub fn playback_path(
         .allow_file(&canonical)
         .map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+#[tauri::command]
+pub async fn waveform_window(
+    app: State<'_, Application>,
+    project_id: Uuid,
+    start_ms: u64,
+    end_ms: u64,
+    buckets: u32,
+    audio_track: Option<u32>,
+) -> Result<crate::waveform::WaveformWindow, String> {
+    let project = app.workspace.project(project_id)?;
+    let track = audio_track.unwrap_or_else(|| {
+        project
+            .input
+            .audio_tracks
+            .first()
+            .map(|t| t.index)
+            .unwrap_or(0)
+    });
+    let cache = app.waveform.clone();
+    let media_path = project.media_path;
+    let fingerprint = project.input.fingerprint;
+    let duration_ms = project.input.duration_ms;
+    tauri::async_runtime::spawn_blocking(move || {
+        cache.extract_window(
+            &media_path,
+            &fingerprint,
+            duration_ms,
+            track,
+            start_ms,
+            end_ms,
+            buckets,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -375,8 +414,16 @@ pub fn save_subtitle_revision(
     project_id: Uuid,
     expected_revision: Uuid,
     correction: crate::subtitle_correction::Correction,
+    timing_changes: Option<Vec<crate::subtitle_correction::TimingChange>>,
+    request_id: Option<Uuid>,
 ) -> Result<Document, String> {
-    app.workspace.save_subtitle_revision(project_id, expected_revision, correction)
+    app.workspace.save_subtitle_revision(
+        project_id,
+        expected_revision,
+        correction,
+        timing_changes,
+        request_id,
+    )
 }
 
 #[tauri::command]
@@ -475,7 +522,7 @@ pub async fn subtitle_correct_result(app: State<'_, Application>, request_id: Uu
 pub async fn commit_auto_subtitles(app: State<'_, Application>, project_id: Uuid, expected_revision: Uuid,
     correction: crate::subtitle_correction::Correction, request_id: Option<Uuid>, report: crate::workspace::CorrectionReport) -> Result<Document,String> {
     let _guard = app.job_operations.lock().await;
-    let saved = app.workspace.commit_subtitles(project_id,expected_revision,correction,request_id,Some(report))?;
+    let saved = app.workspace.commit_subtitles(project_id,expected_revision,correction,request_id,Some(report),None,None)?;
     if let Some(key) = request_id {
         if let Ok(job) = app.workspace.job(key) {
             if let Some(remote) = job.remote {
@@ -790,9 +837,9 @@ server.serve_forever()
                 duration_ms:1000, error:None, result:None }).unwrap();
             let unchanged = crate::subtitle_correction::Correction {schema_version:2,
                 entries:edited.entries.clone(),review_groups:vec![]};
-            assert_eq!(workspace.commit_subtitles(project.id,edited.revision,unchanged.clone(),Some(key),None)
+            assert_eq!(workspace.commit_subtitles(project.id,edited.revision,unchanged.clone(),Some(key),None,None,None)
                 .unwrap().revision,edited.revision);
-            assert!(workspace.commit_subtitles(project.id,edited.revision,unchanged,Some(key),None).is_err());
+            assert!(workspace.commit_subtitles(project.id,edited.revision,unchanged,Some(key),None,None,None).is_err());
             workspace.delete_job(key).unwrap();
             assert_eq!(workspace.document(project.id,false).unwrap().revision,edited.revision);
             let report = crate::workspace::CorrectionReport {
@@ -803,7 +850,7 @@ server.serve_forever()
             entries[0].text.push('。');
             let auto = workspace.commit_subtitles(project.id,edited.revision,
                 crate::subtitle_correction::Correction {schema_version:2,entries,review_groups:vec![]},
-                None,Some(report)).unwrap();
+                None,Some(report),None,None).unwrap();
             assert_eq!(workspace.document(project.id,false).unwrap().report.unwrap().source,edited.revision);
             workspace.checkout(project.id,edited.revision,auto.revision).unwrap();
             let app = Application::new(workspace, Arc::new(Replacement::start()));
@@ -843,7 +890,7 @@ server.serve_forever()
                 "reviewGroups":[{"id":"group","memberIds":["s1","right"],"startMs":0,"endMs":1000,
                     "boundaries":[{"suggestedMs":500,"ready":false}]}]
             })).unwrap();
-            let pending = app.workspace.save_subtitle_revision(project.id, edited.revision, pending).unwrap();
+            let pending = app.workspace.save_subtitle_revision(project.id, edited.revision, pending, None, None).unwrap();
             let modified = app.workspace.save_correction(project.id, pending.revision,
                 HashMap::from([("right".into(), "订\n说明".into())])).unwrap();
             assert_eq!(modified.review_groups.len(), 1);
@@ -857,7 +904,7 @@ server.serve_forever()
                 entry.end_ms = Some((index as u64 + 1) * 500);
             }
             let confirmed = app.workspace.save_subtitle_revision(project.id, modified.revision,
-                crate::subtitle_correction::Correction { schema_version: 2, entries, review_groups: vec![] }).unwrap();
+                crate::subtitle_correction::Correction { schema_version: 2, entries, review_groups: vec![] }, None, None).unwrap();
             let srt = crate::export::render(&app.workspace, project.id, false, "srt", None, Some(confirmed.revision)).unwrap();
             assert!(srt.contains("00:00:00,500 --> 00:00:01,000\n订\n说明"));
             assert!(crate::export::render(&app.workspace, project.id, false, "srt", None, Some(modified.revision)).is_err());
@@ -893,5 +940,206 @@ server.serve_forever()
 
 
         });
+    }
+
+    #[test]
+    fn subtitle_manual_timing_persistence_reopen_auto_and_export() {
+        use crate::subtitle_correction::{Correction, TimingChange, TimingOp, TimingRange};
+
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(root.path().to_owned()).unwrap();
+        let fingerprint = "b".repeat(64);
+        let project = workspace
+            .add_project(
+                root.path().join("sample.wav"),
+                "bigbear".into(),
+                "svc".into(),
+                Input {
+                    input_ref: fingerprint.clone(),
+                    fingerprint: fingerprint.clone(),
+                    duration_ms: 10_000,
+                    audio_tracks: vec![AudioTrack { index: 0, codec: "pcm_s16le".into() }],
+                },
+            )
+            .unwrap();
+        let request_id = Uuid::new_v4();
+        workspace
+            .add_job(
+                &project,
+                Request { client_request_id: request_id, operation: json!({"kind":"transcribe"}) },
+                None,
+            )
+            .unwrap();
+        let transcript = serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "sourceFingerprint": fingerprint,
+            "durationMs": 10000,
+            "timeOrigin": "sourceMedia",
+            "timingQuality": "segmentTimed",
+            "provenance": {"providerId": "bigbear", "modelConfigId": "test"},
+            "segments": [
+                {"id": "s1", "startMs": 0, "endMs": 1500, "text": "第一句"},
+                {"id": "s2", "startMs": 2500, "endMs": 4500, "text": "第二句"},
+                {"id": "s3", "startMs": 5500, "endMs": 8000, "text": "第三句"}
+            ]
+        }))
+        .unwrap();
+        workspace
+            .update_job(
+                request_id,
+                Job {
+                    task_id: "t1".into(),
+                    attempt_id: Uuid::new_v4(),
+                    client_request_id: request_id,
+                    status: "resultReady".into(),
+                    committed_ms: 10_000,
+                    duration_ms: 10_000,
+                    error: None,
+                    result: Some(Receipt {
+                        bytes: transcript.len() as u64,
+                        sha256: format!("{:x}", Sha256::digest(&transcript)),
+                        retained_until: None,
+                    }),
+                },
+            )
+            .unwrap();
+        let mut file = tempfile::NamedTempFile::new_in(workspace.directory(project.id)).unwrap();
+        file.write_all(&transcript).unwrap();
+        file.as_file().sync_all().unwrap();
+        let saved_proj = workspace.import_result(request_id, file).unwrap();
+        let original = saved_proj.original.unwrap();
+        let doc0 = workspace.document(project.id, false).unwrap();
+
+        // Manually shift s2 earlier by 500ms: [2500, 4500] -> [2000, 4000]
+        let mut shifted_entries = doc0.entries.clone();
+        shifted_entries[1].start_ms = Some(2000);
+        shifted_entries[1].end_ms = Some(4000);
+        let shifted = Correction {
+            schema_version: 2,
+            entries: shifted_entries.clone(),
+            review_groups: vec![],
+        };
+        let timing_changes = vec![TimingChange {
+            target_id: "s2".into(),
+            target_kind: "entry".into(),
+            source_ids: vec!["s2".into()],
+            op: TimingOp::Move,
+            before: TimingRange { start_ms: 2500, end_ms: 4500 },
+            after: TimingRange { start_ms: 2000, end_ms: 4000 },
+        }];
+        let req_id = Uuid::new_v4();
+
+        // Reject without timing_changes
+        assert!(workspace
+            .save_subtitle_revision(project.id, original, shifted.clone(), None, None)
+            .is_err());
+
+        // Save with explicit timing_changes + request_id
+        let doc1 = workspace
+            .save_subtitle_revision(
+                project.id,
+                original,
+                shifted.clone(),
+                Some(timing_changes.clone()),
+                Some(req_id),
+            )
+            .unwrap();
+        assert_eq!(doc1.entries[1].start_ms, Some(2000));
+        assert_eq!(doc1.entries[1].end_ms, Some(4000));
+
+        // Idempotent retry with same request_id + same content succeeds
+        let doc1_retry = workspace
+            .save_subtitle_revision(
+                project.id,
+                original,
+                shifted.clone(),
+                Some(timing_changes.clone()),
+                Some(req_id),
+            )
+            .unwrap();
+        assert_eq!(doc1_retry.revision, doc1.revision);
+
+        // Conflicting retry with same request_id fails
+        let mut conflicting = shifted.clone();
+        conflicting.entries[1].text = "篡改".into();
+        assert!(workspace
+            .save_subtitle_revision(
+                project.id,
+                original,
+                conflicting,
+                Some(timing_changes.clone()),
+                Some(req_id),
+            )
+            .is_err());
+
+        // Stale expectedRevision fails
+        assert!(workspace
+            .save_subtitle_revision(
+                project.id,
+                original,
+                shifted.clone(),
+                Some(timing_changes.clone()),
+                None,
+            )
+            .is_err());
+
+        // Reopen workspace from disk and verify read-back + SRT/VTT export
+        drop(workspace);
+        let reopened = Workspace::open(root.path().to_owned()).unwrap();
+        let reloaded = reopened.document(project.id, false).unwrap();
+        assert_eq!(reloaded.revision, doc1.revision);
+        assert_eq!(reloaded.entries[1].start_ms, Some(2000));
+        assert_eq!(reloaded.entries[1].end_ms, Some(4000));
+        let srt = crate::export::render(&reopened, project.id, false, "srt", None, Some(doc1.revision)).unwrap();
+        assert!(srt.contains("00:00:02,000 --> 00:00:04,000\n第二句"));
+        let vtt = crate::export::render(&reopened, project.id, false, "vtt", None, Some(doc1.revision)).unwrap();
+        assert!(vtt.contains("00:00:02.000 --> 00:00:04.000\n第二句"));
+
+        // Auto-correction on top of manual revision preserves manual timing (cannot revert to ASR time)
+        let mut auto_entries = reloaded.entries.clone();
+        auto_entries[1].text = "第二句。".into();
+        let report = crate::workspace::CorrectionReport {
+            full: true,
+            aligned: 0,
+            retained: vec!["s2".into()],
+            protected: vec![],
+            changed: vec!["s2".into()],
+            source: doc1.revision,
+        };
+        let auto_doc = reopened
+            .commit_subtitles(
+                project.id,
+                doc1.revision,
+                Correction { schema_version: 2, entries: auto_entries, review_groups: vec![] },
+                None,
+                Some(report.clone()),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(auto_doc.entries[1].start_ms, Some(2000));
+        assert_eq!(auto_doc.entries[1].end_ms, Some(4000));
+
+        // Auto-correction attempting to revert back to ASR time [2500, 4500] is rejected
+        let mut revert_entries = auto_doc.entries.clone();
+        revert_entries[1].start_ms = Some(2500);
+        revert_entries[1].end_ms = Some(4500);
+        let bad_report = crate::workspace::CorrectionReport { source: auto_doc.revision, ..report };
+        assert!(reopened
+            .commit_subtitles(
+                project.id,
+                auto_doc.revision,
+                Correction { schema_version: 2, entries: revert_entries, review_groups: vec![] },
+                None,
+                Some(bad_report),
+                None,
+                None,
+            )
+            .is_err());
+
+        // Original remains readable and unchanged
+        let orig_doc = reopened.document(project.id, true).unwrap();
+        assert_eq!(orig_doc.entries[1].start_ms, Some(2500));
+        assert_eq!(orig_doc.entries[1].end_ms, Some(4500));
     }
 }

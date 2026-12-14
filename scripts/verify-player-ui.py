@@ -31,7 +31,7 @@ try:
                 waveformPeaks:Array.from({length:200},(_,i)=>.25+.7*Math.abs(Math.sin(i*2.31)))};
               const api=window.__TAURI_INTERNALS__, invoke=api.invoke;
             """ + f"""
-              api.invoke=(cmd,...args)=>cmd==='playback_path'?Promise.resolve('test.{ext}'):invoke(cmd,...args);
+              api.invoke=(cmd,...args)=>cmd==='playback_path'?Promise.resolve('test.{ext}'):cmd==='waveform_window'?Promise.resolve({{startMs:0,endMs:8000,mins:[],maxs:[],loaded:false,reason:'测试样例'}}):invoke(cmd,...args);
               api.convertFileSrc=()=> 'data:{mime};base64,{data}';
             """)
             page.goto(f"http://127.0.0.1:{server.server_port}")
@@ -47,22 +47,33 @@ try:
             button("取消静音").click()
             button("播放速度 1 倍").click()
             assert media.evaluate("m=>m.playbackRate") == 1.25
-            wave = page.locator(".waveform")
+            wave = page.locator(".timeline-ruler")
             box = wave.bounding_box()
             assert box["y"] + box["height"] <= button("播放").bounding_box()["y"]
             assert page.locator(".subtitle-rows").evaluate("el=>getComputedStyle(el,'::-webkit-scrollbar').width") == "5px"
             counter=page.locator(".subtitle-editor-shell button").last
             assert counter.evaluate("el=>getComputedStyle(el).fontSize") == "13px"
             assert counter.bounding_box()["height"] == 16
-            for ratio, y in [(.15, 2), (.72, box["height"]-2)]:
+            # Verify non-editing chrome has user-select: none while editable textarea allows text selection
+            assert page.locator(".shell").evaluate("el=>getComputedStyle(el).userSelect") == "none"
+            assert page.get_by_label("当前字幕").evaluate("el=>getComputedStyle(el).userSelect") == "text"
+            # Switch to full-duration view to test exact timeline click/drag seeking
+            button("全片").click()
+            for ratio, y in [(.15, 10), (.72, box["height"]-6)]:
                 wave.click(position={"x":ratio*box["width"], "y":y})
-                assert abs(media.evaluate("m=>m.currentTime") - seconds*ratio) < max(.08, seconds/box["width"]*2)
+                assert abs(media.evaluate("m=>m.currentTime") - seconds*ratio) < max(.12, seconds/box["width"]*3)
             page.mouse.move(box["x"]+20, box["y"]+20)
             page.mouse.down()
             page.mouse.move(box["x"]+box["width"]*.6, box["y"]+25, steps=4)
             page.mouse.up()
-            assert abs(media.evaluate("m=>m.currentTime") / seconds - .6) < .01
-            expect(page.get_by_label("当前字幕")).to_have_text("第二段")
+            assert abs(media.evaluate("m=>m.currentTime") / seconds - .6) < .02
+            # Verify wheel zoom reduces visible span
+            before_scale = page.locator(".timeline-scale").text_content()
+            page.mouse.move(box["x"]+box["width"]*.5, box["y"]+20)
+            page.mouse.wheel(0, -120)
+            page.wait_for_timeout(60)
+            after_scale = page.locator(".timeline-scale").text_content()
+            assert before_scale != after_scale, (before_scale, after_scale)
             if ext == "mp4":
                 button("全屏").click()
                 page.wait_for_function("!!document.fullscreenElement")

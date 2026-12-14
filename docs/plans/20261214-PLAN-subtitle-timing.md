@@ -106,3 +106,33 @@
 按本次非发行任务选定向验收。实施者先跑 npm run build、python scripts/verify-subtitle-ui.py、cargo test --manifest-path src-tauri/Cargo.toml subtitle，再用隔离样本从实际外挂入口跑一轮保存、重开、切版、自动校订模拟回包和 SRT/VTT 导出。每一失败先定位再重跑受影响用例，不触发发行链或付费请求。以一小时音频、三小时视频各一份覆盖 P0–P3，抽查首、中、尾时间。验证文字光标拆分 → 设分界 → 合并 → 撤销 → 平移 → 调栏宽 → 保存重开，原文、时间、复核状态与版本必须一致。首次失败保留证据，数据丢失、越权、无法重开或误覆盖即停止交付。扩展验收再覆盖磁盘满、缓存损坏、跨版本并发和长时间循环播放。二期两点校准不纳入首期通过条件。
 
 本轮只核计划、实现入口与独立样稿。Chromium 实操通过换行、光标拆分、在播放头设分界、确认、上下合并、撤销、分栏拖动、刷新记忆和双击复位。样稿用模拟时间和简化分界，未接真实复核组、持久化和媒体。产品验收 NOT_RUN，待明确进入实施。
+
+## 9. BGX666 实施与验收记录 · 2026-12-14
+
+**首期 P0–P3 已实施并通过定向自动化验收；P4（两点校准）按计划不纳入首期。**
+
+### 9.1 实施清单
+
+- **P0 时间规则与存储**：
+  - `src-tauri/src/subtitle_correction.rs`：新增 `TimingRange`、`TimingOp`、`TimingChange`、`TimingRecord` 与 `Correction::validate_against_baseline`，校验显式手动改时、禁止新增重叠或跨越相邻段、兼容历史重叠保持或缩小。
+  - `src-tauri/src/workspace.rs`、`src-tauri/src/application.rs`：新增 `timing_records` 表随 `revisions` 原子落盘，`document_at` 沿父版本链回读并核验绑定与快照；`save_subtitle_revision` 接收显式 `timingChanges` 与幂等 `requestId`；`save_correction` 与 `commit_auto_subtitles` 不授予改时权限并以最新人工时间作为基准。
+  - `ui/src/api/any2text.ts`、`ui/src/subtitles/subtitleDraft.ts`：补充 `TimingChange`、`WaveformWindow` 接口及 `timelineUnits`、`moveUnit`、`trimUnit`、`adjustJoinEdge`、`setReviewBoundaryAt`、`approveReviewBoundary`、`planBatchShift`。
+- **P1 共享分栏、真实波形与缩放时间轴**：
+  - 主仓 `bgxiong-ai-story/ui/src/components/common/layout/Splitter.tsx` 最小扩展 `ResizeHandle` 可选指针/键盘/双击/ARIA 属性，经 `ui/standalone-chrome/entry.ts` 导出并重打 `vendor/bgxiong-standalone-chrome-0.1.0.tgz`。
+  - 新增 `src-tauri/src/waveform.rs`（注册于 `lib.rs`、`application.rs`），按项目授权解析素材，仅解码当前可见时间窗口并缓存 `(min, max)` 峰值，缺媒体或解码失败显式返回 `loaded: false`。
+  - 新增 `ui/src/subtitles/SubtitleTimeline.tsx`，改造 `ui/src/subtitles/SubtitlePlayer.tsx`（移除旧 `.waveform` 与「波形细节」抽稀按钮），更新 `ui/src/style.css`（非编辑区 `user-select: none`，编辑区与原文保留 `user-select: text`）。
+- **P2 单句校时、试听、重做与拆合保护**：
+  - `ui/src/subtitles/SubtitleReviewWorkspace.tsx`、`ui/src/main.tsx`：接入可拖分栏（默认 50:50、`localStorage` 记忆、双击复位、键盘 ±2%、窄窗沿用页签）、开始/结束时间输入与「取播放头」、±0.5 s 试听与循环试听、待复核组「在播放头设分界 / 确认此分界」、完整保留插入换行/光标拆段/上下合并（筛选隐藏邻句时二次确认）/撤销/重做及 `timingChanges` 历史同步。
+- **P3 批量平移与回归用例**：
+  - 新增 `ui/src/subtitles/BatchShiftDialog.tsx`：支持当前段、Shift 连续选区、当前及以后、全部字幕，显式显示条数与筛选隐藏数，拦截截断复核组并提供扩展入口，预览首尾变化、支持试听、越界/冲突时禁用应用并定位冲突段，一次确认、单次撤销。
+  - 更新 `scripts/verify-subtitle-ui.py`、`scripts/verify-player-ui.py` 并补充 Rust 单元与端到端持久化/导出测试。
+
+### 9.2 分层验收结果
+
+|层次|检查命令 / 范围|结果|
+|---|---|---|
+|代码实现|P0–P3 跨端实现与共享 `ResizeHandle` 同步|PASS|
+|静态检查与前端构建|`npm run build`、`node scripts/sync-bigbear-theme.mjs --check`、`pack-standalone-chrome.mjs --check`|PASS|
+|Rust 单元与存储/导出测试|`cargo test --manifest-path src-tauri/Cargo.toml`（5 passed, 0 failed：含手动提前 500 ms 保存/重开/SRT·VTT 导出、幂等/冲突拒绝、自动校订保留人工基准、历史重叠规则）|PASS|
+|UI 组件与实媒 Playwright 验证|`python scripts/verify-subtitle-ui.py`（1366/1024/640 窗宽：分栏拖动/双击/键盘、待复核设分界与确认、精确时间输入、撤销/重做、批量平移越界拦截与应用撤销）；`python scripts/verify-player-ui.py`（wav/mp4/4735 s flac 实媒、防选字、时间轴定位与滚轮缩放）|PASS|
+|桌面可执行产物构建与实机运行|需运行 `scripts/build-joint-component.ps1`（或 `BGX999`）重建 `bgxiong-any2text.exe` 并重启实例；125%/150% DPI、深浅主题、3 小时视频及磁盘满/损坏缓存扩展实机验项|NOT_RUN（本次为非发行实施，未触发打包/提交）|

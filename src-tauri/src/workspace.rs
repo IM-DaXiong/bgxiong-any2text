@@ -1,4 +1,4 @@
-use crate::subtitle_correction::{Correction, Entry, ReviewGroup};
+use crate::subtitle_correction::{Correction, Entry, ReviewGroup, TimingChange, TimingRecord};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -162,6 +162,7 @@ impl Workspace {
             CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS revisions (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL, parent TEXT, source TEXT);
             CREATE TABLE IF NOT EXISTS correction_reports (revision TEXT PRIMARY KEY REFERENCES revisions(id) ON DELETE CASCADE, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS timing_records (revision TEXT PRIMARY KEY REFERENCES revisions(id) ON DELETE CASCADE, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS job_file_cleanup (project TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(project,revision));"
         ).map_err(|e| e.to_string())?;
@@ -925,36 +926,108 @@ impl Workspace {
         };
         let transcript = self.read_original(id, original)?;
         validate_transcript(&transcript, &self.project(id)?.input)?;
-        let mut entries: Vec<_> = transcript.segments.iter().map(Entry::from).collect();
-        let mut review_groups = Vec::new();
-        if revision != original {
+
+        // Walk parent chain from `revision` back to `original`, then replay forward.
+        let mut chain: Vec<(Uuid, Uuid)> = Vec::new();
+        {
+            let db = self.database()?;
+            let mut cursor = revision;
+            let mut seen = HashSet::new();
+            while cursor != original {
+                if !seen.insert(cursor) {
+                    return Err("校订版本链出现循环".into());
+                }
+                let parent_str: Option<String> = db
+                    .query_row(
+                        "SELECT parent FROM revisions WHERE id=?1 AND project=?2 AND kind='correction'",
+                        params![cursor.to_string(), id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .ok_or("校订基准版本缺失")?;
+                let parent = match parent_str {
+                    Some(raw) => Uuid::parse_str(&raw).map_err(|_| "校订父版本已损坏".to_string())?,
+                    None => original,
+                };
+                chain.push((cursor, parent));
+                cursor = parent;
+            }
+        }
+        chain.reverse();
+
+        let mut current = Correction::from_segments(&transcript.segments);
+        for (rev_id, expected_parent) in chain {
             let payload: serde_json::Value =
-                read_file(&self.directory(id).join(format!("{revision}.json")))?;
+                read_file(&self.directory(id).join(format!("{rev_id}.json")))?;
+            let timing_record: Option<TimingRecord> = self
+                .database()?
+                .query_row(
+                    "SELECT body FROM timing_records WHERE revision=?1",
+                    [rev_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .map(|body| decode::<TimingRecord>(&body).map_err(|_| "时间变更依据已损坏".to_string()))
+                .transpose()?;
+            if let Some(ref record) = timing_record {
+                if record.schema_version != 1
+                    || record.project_id != id
+                    || record.parent_revision != expected_parent
+                    || record.source_revision != original
+                    || record.changes.is_empty()
+                {
+                    return Err("时间变更依据与版本绑定不符".into());
+                }
+            }
             if payload["schemaVersion"].is_number() {
-                let correction: Correction = serde_json::from_value(payload).map_err(|e| e.to_string())?;
-                correction.validate(&transcript.segments, transcript.duration_ms)?;
-                entries = correction.entries;
-                review_groups = correction.review_groups;
+                let correction: Correction =
+                    serde_json::from_value(payload).map_err(|e| e.to_string())?;
+                correction.validate_against_baseline(
+                    &transcript.segments,
+                    &current,
+                    transcript.duration_ms,
+                    timing_record.as_ref().map(|r| r.changes.as_slice()),
+                )?;
+                current = correction;
             } else {
-                let changes: HashMap<String, String> = serde_json::from_value(payload).map_err(|e| e.to_string())?;
-                for entry in &mut entries {
+                if timing_record.is_some() {
+                    return Err("旧格式校订记录不能包含时间变更依据".into());
+                }
+                let changes: HashMap<String, String> =
+                    serde_json::from_value(payload).map_err(|e| e.to_string())?;
+                for entry in &mut current.entries {
                     if let Some(text) = changes.get(&entry.id) {
                         entry.text.clone_from(text);
                     }
                 }
             }
         }
-        let report = self.database()?.query_row("SELECT body FROM correction_reports WHERE revision=?1",
-            [revision.to_string()], |row|row.get::<_,String>(0)).optional().map_err(|e|e.to_string())?
-            .map(|body|decode(&body)).transpose()?;
+
+        let report = self
+            .database()?
+            .query_row(
+                "SELECT body FROM correction_reports WHERE revision=?1",
+                [revision.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .map(|body| decode(&body))
+            .transpose()?;
         Ok(Document {
             report,
             revision,
             original,
-            segments: entries.iter().filter_map(Entry::timed).collect(),
-            entries,
-            review_groups,
-            units: if transcript.timing_quality == "unitTimed" { transcript.units } else { vec![] },
+            segments: current.entries.iter().filter_map(Entry::timed).collect(),
+            entries: current.entries,
+            review_groups: current.review_groups,
+            units: if transcript.timing_quality == "unitTimed" {
+                transcript.units
+            } else {
+                vec![]
+            },
             waveform_peaks: transcript.waveform_peaks,
         })
     }
@@ -976,29 +1049,107 @@ impl Workspace {
                 entry.text.clone_from(text);
             }
         }
-        self.save_subtitle_revision(id, expected, Correction {
-            schema_version: 2, entries, review_groups: document.review_groups,
-        })
+        self.commit_subtitles(
+            id,
+            expected,
+            Correction {
+                schema_version: 2,
+                entries,
+                review_groups: document.review_groups,
+            },
+            None,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn save_subtitle_revision(
-        &self, id: Uuid, expected: Uuid, correction: Correction,
+        &self,
+        id: Uuid,
+        expected: Uuid,
+        correction: Correction,
+        timing_changes: Option<Vec<TimingChange>>,
+        request_id: Option<Uuid>,
     ) -> AppResult<Document> {
-        self.commit_subtitles(id, expected, correction, None, None)
+        self.commit_subtitles(id, expected, correction, None, None, timing_changes, request_id)
     }
 
-    pub fn commit_subtitles(&self, id: Uuid, expected: Uuid, correction: Correction, request: Option<Uuid>, report: Option<CorrectionReport>) -> AppResult<Document> {
+    pub fn commit_subtitles(
+        &self,
+        id: Uuid,
+        expected: Uuid,
+        correction: Correction,
+        request: Option<Uuid>,
+        report: Option<CorrectionReport>,
+        timing_changes: Option<Vec<TimingChange>>,
+        manual_request_id: Option<Uuid>,
+    ) -> AppResult<Document> {
+        // Automatic correction path must never grant manual timing permission.
+        if (request.is_some() || report.is_some())
+            && timing_changes.as_ref().is_some_and(|c| !c.is_empty())
+        {
+            return Err("自动校订路径不得提交手动时间变更".into());
+        }
+
+        // Idempotent retry check for manual_request_id if a timing_record already committed it.
+        if let Some(req_id) = manual_request_id {
+            let existing: Option<(String, String)> = {
+                let db = self.database()?;
+                let mut stmt = db
+                    .prepare(
+                        "SELECT t.revision, t.body FROM timing_records t \
+                         JOIN revisions r ON r.id = t.revision \
+                         WHERE r.project=?1 AND json_extract(t.body,'$.requestId')=?2",
+                    )
+                    .map_err(|e| e.to_string())?;
+                stmt.query_row(params![id.to_string(), req_id.to_string()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()
+                .map_err(|e| e.to_string())?
+            };
+            if let Some((rev_str, body)) = existing {
+                let record: TimingRecord = decode(&body)?;
+                let rev_uuid = Uuid::parse_str(&rev_str).map_err(|e| e.to_string())?;
+                let saved_doc = self.document_at(id, rev_uuid)?;
+                let same_content = record.parent_revision == expected
+                    && record.changes == timing_changes.clone().unwrap_or_default()
+                    && encode(&saved_doc.entries)? == encode(&correction.entries)?
+                    && encode(&saved_doc.review_groups)? == encode(&correction.review_groups)?;
+                if same_content {
+                    return Ok(saved_doc);
+                }
+                return Err("重复的保存请求内容不一致".into());
+            }
+        }
+
         let document = self.document(id, false)?;
         if document.revision != expected {
             return Err("文稿版本已改变，请重新载入".into());
         }
         let original = self.read_original(id, document.original)?;
-        correction.validate(&original.segments, original.duration_ms)?;
-        let previous: HashMap<_, _> = document.entries.iter()
-            .map(|entry| (entry.id.as_str(), entry.text.as_str())).collect();
+        let baseline = Correction {
+            schema_version: 2,
+            entries: document.entries.clone(),
+            review_groups: document.review_groups.clone(),
+        };
+        let effective_changes = timing_changes.filter(|c| !c.is_empty());
+        correction.validate_against_baseline(
+            &original.segments,
+            &baseline,
+            original.duration_ms,
+            effective_changes.as_deref(),
+        )?;
+        let previous: HashMap<_, _> = document
+            .entries
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.text.as_str()))
+            .collect();
         for (index, entry) in correction.entries.iter().enumerate() {
             if previous.get(entry.id.as_str()).copied() != Some(entry.text.as_str())
-                && (entry.text.trim().is_empty() || entry.text.len() > 64 * 1024) {
+                && (entry.text.trim().is_empty() || entry.text.len() > 64 * 1024)
+            {
                 return Err(format!("第 {} 条字幕为空或超出长度限制", index + 1));
             }
         }
@@ -1013,22 +1164,54 @@ impl Workspace {
         let revision = if unchanged { expected } else { Uuid::new_v4() };
         if let Some(key) = request {
             let mut job = Self::load_job(&tx, key)?;
-            if job.project_id != id || job.source_revision != Some(expected) || job.document.is_some()
+            if job.project_id != id
+                || job.source_revision != Some(expected)
+                || job.document.is_some()
                 || job.request.operation["kind"] != "subtitleCorrect"
-                || !job.remote.as_ref().is_some_and(|remote| remote.status == "resultReady") {
+                || !job
+                    .remote
+                    .as_ref()
+                    .is_some_and(|remote| remote.status == "resultReady")
+            {
                 return Err("校订任务已处理或来源不符".into());
             }
             job.document = Some(revision);
-            tx.execute("UPDATE jobs SET body=?2 WHERE id=?1", params![key.to_string(), encode(&job)?])
-                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE jobs SET body=?2 WHERE id=?1",
+                params![key.to_string(), encode(&job)?],
+            )
+            .map_err(|e| e.to_string())?;
         }
         if unchanged {
             tx.commit().map_err(|e| e.to_string())?;
             return Ok(document);
         }
         let path = self.directory(id).join(format!("{revision}.json"));
-        tx.execute("INSERT INTO revisions(id, project, kind, parent, source) VALUES(?1,?2,'correction',?3,?4)",
-            params![revision.to_string(), id.to_string(), expected.to_string(),document.original.to_string()]).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO revisions(id, project, kind, parent, source) VALUES(?1,?2,'correction',?3,?4)",
+            params![
+                revision.to_string(),
+                id.to_string(),
+                expected.to_string(),
+                document.original.to_string()
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(changes) = effective_changes {
+            let record = TimingRecord {
+                schema_version: 1,
+                project_id: id,
+                parent_revision: expected,
+                source_revision: document.original,
+                request_id: manual_request_id.unwrap_or_else(Uuid::new_v4),
+                changes,
+            };
+            tx.execute(
+                "INSERT INTO timing_records(revision, body) VALUES(?1,?2)",
+                params![revision.to_string(), encode(&record)?],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         project.correction = Some(revision);
         tx.execute(
             "UPDATE projects SET body=?2 WHERE id=?1",
@@ -1039,8 +1222,11 @@ impl Workspace {
             if info.source != expected || (info.full && !correction.review_groups.is_empty()) {
                 return Err("自动校订报告与当前字幕不符".into());
             }
-            tx.execute("INSERT INTO correction_reports VALUES(?1,?2)",params![revision.to_string(),encode(info)?])
-                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO correction_reports VALUES(?1,?2)",
+                params![revision.to_string(), encode(info)?],
+            )
+            .map_err(|e| e.to_string())?;
         }
         atomic_write(&path, encode(&correction)?.as_bytes())?;
         tx.commit().map_err(|e| e.to_string())?;

@@ -6,6 +6,7 @@ mod provider;
 mod providers;
 mod workspace;
 mod subtitle_correction;
+mod waveform;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -49,6 +50,7 @@ pub fn run() {
             application::delete_project,
             application::import_media,
             application::playback_path,
+            application::waveform_window,
             application::relocate_media,
             application::copy_media,
             application::jobs,

@@ -50,6 +50,23 @@ export interface LocalJob {
 
 export interface Segment { id: string; startMs: number; endMs: number; text: string }
 export interface TimeRange { startMs: number; endMs: number }
+export type TimingOp = 'move' | 'trimStart' | 'trimEnd' | 'joinEdge' | 'batchShift' | 'alignToPlayhead' | 'boundaryAdjust';
+export interface TimingChange {
+  targetId: string;
+  targetKind: 'entry' | 'reviewGroup';
+  sourceIds: string[];
+  op: TimingOp;
+  before: TimeRange;
+  after: TimeRange;
+}
+export interface WaveformWindow {
+  startMs: number;
+  endMs: number;
+  mins: number[];
+  maxs: number[];
+  loaded: boolean;
+  reason?: string;
+}
 export type SubtitleEntry = Pick<Segment, 'id' | 'text'> & { sourceIds: string[] } &
   (TimeRange & { reviewGroupId?: never } | { reviewGroupId: string; startMs?: never; endMs?: never });
 export interface ReviewGroup extends TimeRange {
@@ -103,8 +120,32 @@ export const api = {
   document: (projectId: string, original = false) => invoke<Document>('document', { projectId, original }),
   revisions: (projectId: string) => invoke<DocumentRevision[]>('revisions', { projectId }),
   checkout: (projectId: string, revision: string, expectedRevision: string) => invoke<Project>('checkout_revision', { projectId, revision, expectedRevision }),
-  saveSubtitleRevision: (projectId: string, expectedRevision: string, correction: Correction) =>
-    invoke<Document>('save_subtitle_revision', { projectId, expectedRevision, correction }),
+  saveSubtitleRevision: (
+    projectId: string,
+    expectedRevision: string,
+    correction: Correction,
+    timingChanges?: TimingChange[],
+    requestId?: string,
+  ) => invoke<Document>('save_subtitle_revision', {
+    projectId,
+    expectedRevision,
+    correction,
+    timingChanges: timingChanges?.length ? timingChanges : null,
+    requestId: requestId ?? null,
+  }),
+  waveformWindow: (
+    projectId: string,
+    startMs: number,
+    endMs: number,
+    buckets: number,
+    audioTrack?: number,
+  ) => invoke<WaveformWindow>('waveform_window', {
+    projectId,
+    startMs,
+    endMs,
+    buckets,
+    audioTrack: audioTrack ?? null,
+  }),
   saveCorrection: (projectId: string, expectedRevision: string, changes: Record<string, string>) =>
     invoke<Document>('save_correction', { projectId, expectedRevision, changes }),
   preview: (projectId: string, original: boolean, format: string, range: TimeRange | null, expectedRevision?: string) => invoke<string>('preview_export', { projectId, original, format, range, expectedRevision }),
