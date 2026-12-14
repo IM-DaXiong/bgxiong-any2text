@@ -5,9 +5,9 @@
 *{box-sizing:border-box}body{margin:0;background:#101218;color:#e5e8ef;font:14px/1.6 "Microsoft YaHei",sans-serif;user-select:none}
 main{max-width:1280px;margin:5vh auto;padding:18px}header,.row,footer{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header{margin-bottom:18px}h1,h2{margin:0;font-size:18px}h2{font-size:15px}.push{margin-left:auto}small,time,output{color:#a5afc4;font:13px Consolas,monospace}
 section,aside{border-radius:10px;border:1px solid #313646;background:#171a23;padding:16px}
-.grid{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(304px,1fr);gap:14px}
+.grid{display:grid;grid-template-columns:minmax(0,var(--lhs,1fr)) 16px minmax(0,1fr);gap:0}
 input,button,textarea,select{font:inherit;background:#202530;color:inherit;border:1px solid #363d50;border-radius:5px;padding:6px 10px;min-width:0}
-button{cursor:pointer}button:hover,.on{border-color:#e7a33a;color:#ffc25c}button:disabled{opacity:.4;cursor:default}input,textarea{user-select:text;font-family:Consolas,monospace;width:112px}textarea{display:block;width:100%;resize:vertical;margin:14px 0;font:16px/1.7 "Microsoft YaHei",sans-serif}
+button{cursor:pointer}button:hover,.on{border-color:#e7a33a;color:#ffc25c}button:disabled{opacity:.4;cursor:default}input,textarea{user-select:text;font-family:Consolas,monospace;width:132px}textarea{display:block;width:100%;resize:vertical;margin:14px 0;font:16px/1.7 "Microsoft YaHei",sans-serif}
 #overview,#lane,#ruler{position:relative;overflow:hidden;touch-action:none;cursor:crosshair;background:#0f1119}#overview{height:28px;margin:14px 0 6px;border-radius:4px}
 #view{height:100%;position:absolute;background:#f6b45247;border:1px solid #ffb84d;min-width:5px;cursor:grab}
 #ruler{height:120px}canvas{width:100%;height:100%}#lane{height:62px;border-top:1px solid #323440}
@@ -16,7 +16,9 @@ button{cursor:pointer}button:hover,.on{border-color:#e7a33a;color:#ffc25c}button
 #tracks{position:relative}#needle{position:absolute;top:0;bottom:0;width:1px;background:#ffcd76;pointer-events:none}#needle:before{content:"";position:absolute;left:-4px;border:5px solid transparent;border-top-color:#ffcd76}
 footer{margin:10px 0}#list button{display:flex;gap:12px;align-items:center;width:100%;background:transparent;margin:5px 0;text-align:left}
 #list span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}label{display:flex;justify-content:space-between;align-items:center;margin:10px 0}hr{border:0;border-top:1px solid #303443;margin:18px 0}
-#msg{color:#ffc25c;min-height:24px;margin-top:10px}#scope{flex:1}@media(max-width:900px){.grid{grid-template-columns:1fr}main{margin:0;padding:10px}}
+#msg{color:#ffc25c;min-height:24px;margin-top:10px}#scope{flex:1}#divider{cursor:col-resize;touch-action:none;display:grid;place-items:center}#divider:after{content:"";height:62px;width:4px;background:#566079;border-radius:4px}#divider:hover:after,#divider:focus:after{background:#ffbd56}
+#editTools{margin-top:12px;gap:4px}#editTools button{padding:4px 7px}#review{color:#ffbd56}
+@media(max-width:780px){#divider{display:none}.grid{grid-template-columns:1fr;gap:10px}main{margin:0;padding:10px}}
 </style>
 <main>
 <header><h1>字幕校对</h1><small>交互样稿 · 60 分钟模拟素材 · 无音频，不写入项目</small><button class="push" id="reset">重置样例</button></header>
@@ -26,8 +28,9 @@ footer{margin:10px 0}#list button{display:flex;gap:12px;align-items:center;width
 <div id="tracks"><div id="ruler"><canvas></canvas></div><div id="lane"></div><i id="needle"></i></div>
 <footer><button id="play">▶ 模拟播放</button><time id="clock"></time><button id="back" class="push">−100 ms</button><button id="ahead">＋100 ms</button><button id="undo">撤销</button></footer>
 <div id="list"></div></section>
-<aside><div class="row"><h2 id="title"></h2><small class="push" id="duration"></small></div>
-<textarea id="words" rows="3" readonly></textarea>
+<div id="divider" role="separator" aria-label="调整左右栏宽度" aria-orientation="vertical" tabindex="0"></div><aside><div class="row"><h2 id="title"></h2><small class="push" id="duration"></small></div>
+<div class="row" id="editTools"><button id="line">插入换行</button><button id="split">在光标处拆段</button><button id="prev">合并上段</button><button id="next">合并下段</button><button id="undoText">撤销</button></div>
+<textarea id="words" rows="3"></textarea><div id="review" hidden>待复核分界　<button id="boundary">在播放头设分界</button> <button id="approve">确认此分界</button></div>
 <label>开始<input id="start"><button id="pinStart">取播放头</button></label>
 <label>结束<input id="end"><button id="pinEnd">取播放头</button></label>
 <hr><h2>平移字幕</h2>
@@ -36,11 +39,11 @@ footer{margin:10px 0}#list button{display:flex;gap:12px;align-items:center;width
 <div class="row"><button class="on" id="apply">预览偏移</button><button id="align">开始对齐播放头</button></div>
 <div id="msg" role="status"></div>
 <div id="preview" hidden><button class="on" id="confirm">确认平移</button> <button id="dismiss">取消</button></div></aside></div>
-<footer><small>试一试　滚轮缩放波形，拖顶部视窗平移。拖字幕中间移动整句，拖两端调整出入点。按 Esc 取消拖动。</small></footer>
+<footer><small>拖中线调整栏宽，双击恢复等宽。滚轮缩放波形，拖顶部视窗平移。拖字幕中间移动整句，拖两端调整出入点。按 Esc 取消拖动。</small></footer>
 </main>
 <script>
 const $=id=>document.getElementById(id), total=3600000, clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
-let pending,cues,sel,left,span,pos,drag,timer,historyStack;
+let resizing,typing=false,pending,cues,sel,left,span,pos,drag,timer,historyStack;
 const fmt=t=>new Date(t).toISOString().slice(11,23);
 function reset(){
  stop();cues=['清晨的山谷里，雾还没有散。','远处传来第一声钟响。','沿着石阶向上走。','穿过松林，就能看见山门。','风把钟声带向远方。'].map((text,i)=>({text,a:1071000+i*4500,b:1074250+i*4500}));
@@ -66,14 +69,16 @@ function draw(playOnly=false){
  if(pending)clearPreview();
  $('undo').disabled=!historyStack.length;$('lane').replaceChildren();$('list').replaceChildren();
  cues.forEach(({a,b,text},i)=>{
- let row=document.createElement('button');row.className=i===sel?'on':'';row.innerHTML='<time>'+fmt(a)+'</time><span>'+text+'</span>';
+ let row=document.createElement('button');row.className=i===sel?'on':'';row.innerHTML='<time>'+fmt(a)+'</time><span></span>';row.lastChild.textContent=(cues[i].review?'待复核 · ':'')+text;
  row.onclick=()=>{stop();sel=i;pos=a;focusCue()};$('list').append(row);
  if(b<left||a>left+span)return;
  let el=document.createElement('div');el.className='block '+row.className;el.dataset.i=i;el.style.left=(a-left)/span*100+'%';el.style.width=(b-a)/span*100+'%';
- el.innerHTML=(((b-a)/span*$('lane').clientWidth>=42)?'<b data-side="a">│</b><span>'+text+'</span><b data-side="b">│</b>':'');
- $('lane').append(el)
+ el.innerHTML=(((b-a)/span*$('lane').clientWidth>=42)?'<b data-side="a">│</b><span></span><b data-side="b">│</b>':'');
+ if(el.querySelector('span'))el.querySelector('span').textContent=text;$('lane').append(el)
  });
- let c=cues[sel];$('title').textContent='第 '+(sel+1)+' 段';$('duration').textContent=((c.b-c.a)/1000).toFixed(3)+' s';$('words').value=c.text;
+ let c=cues[sel];$('title').textContent='第 '+(sel+1)+' 段';$('duration').textContent=((c.b-c.a)/1000).toFixed(3)+' s';if($('words').value!==c.text)$('words').value=c.text;
+ $('prev').disabled=sel===0;$('next').disabled=sel===cues.length-1;
+ $('review').hidden=!c.review;$('undoText').disabled=!historyStack.length;
  if(document.activeElement!==$('start'))$('start').value=fmt(c.a);
  if(document.activeElement!==$('end'))$('end').value=fmt(c.b)
 }
@@ -87,7 +92,7 @@ function edit(before,side,d,last=sel,preview=false){
  for(let i=sel;i<=last;i++){next[i].a+=amount;next[i].b+=amount}}
  let amount=side==='b'?c.b-before[sel].b:c.a-before[sel].a;
  if(!preview&&amount!==d){$('msg').textContent='时间超出可用范围';draw();return}
- if(!preview&&amount)historyStack.push(before);
+ if(!preview&&amount)historyStack.push({cues:before,sel});
  cues=next;$('msg').textContent=(amount>0?'+':'')+amount+' ms · '+(last-sel+1)+' 段';draw()
 }
 const ratio=(e,el)=>clamp((e.clientX-el.getBoundingClientRect().left)/el.clientWidth,0,1);
@@ -111,17 +116,17 @@ for(let id of ['overview','ruler','lane']){
  else return edit(drag.before,drag.side,Math.round(dx*span),sel,true);
  draw()
  };
- el.onpointerup=()=>{if(drag?.el!==el)return;if(drag.kind==='edit'&&JSON.stringify(cues)!==JSON.stringify(drag.before))historyStack.push(drag.before);drag=null;draw()};
+ el.onpointerup=()=>{if(drag?.el!==el)return;if(drag.kind==='edit'&&JSON.stringify(cues)!==JSON.stringify(drag.before))historyStack.push({cues:drag.before,sel});drag=null;draw()};
  el.onpointercancel=cancel
 }
 function cancel(){if(drag){cues=drag.before;pos=drag.old;left=drag.left;drag=null;$('msg').textContent='';draw()}}
 onkeydown=e=>{if(e.key==='Escape'){cancel();clearPreview()}};
 $('plus').onclick=()=>zoom(.5);$('out').onclick=()=>zoom(2);$('all').onclick=()=>zoom(total);$('fit').onclick=focusCue;
-$('reset').onclick=reset;$('undo').onclick=()=>{if(historyStack.length){cues=historyStack.pop();$('msg').textContent='已撤销';focusCue()}};
+$('reset').onclick=reset;$('undo').onclick=()=>{if(historyStack.length){({cues,sel}=historyStack.pop());$('msg').textContent='已撤销';focusCue()}};
 $('back').onclick=()=>edit(cues,null,-100);$('ahead').onclick=()=>edit(cues,null,100);
 function shift(delta){
  stop();let prev=sel,scope=$('scope').selectedIndex;if(scope===2)sel=0;
- edit(cues,null,delta,scope?cues.length-1:sel);sel=prev;focusCue()
+ let depth=historyStack.length;edit(cues,null,delta,scope?cues.length-1:sel);if(historyStack.length>depth)historyStack.at(-1).sel=prev;sel=prev;focusCue()
 }
 function clearPreview(){
  pending=null;$('preview').hidden=true;$('msg').textContent=''
@@ -147,5 +152,52 @@ for(let [id,k] of [['start','a'],['end','b']]){
  $('pin'+(k==='a'?'Start':'End')).onclick=()=>edit(cues,k,pos-cues[sel][k])
 }
 $('play').onclick=()=>{clearPreview();if(timer)return stop();$('play').textContent='Ⅱ 暂停';timer=setInterval(()=>{pos=Math.min(total,pos+50);if(pos>=left+span||pos<left)left=clamp(pos-span*.25,0,total-span);if(pos===total)stop();draw(true)},50)};
-onresize=()=>draw();reset()
+const grid=document.querySelector('.grid'),divider=$('divider'),words=$('words');
+let fraction=.5;
+try{fraction=Number(localStorage.getItem('timingDemoRatio'))||.5}catch{}
+function resize(r,remember=false){
+ let width=grid.clientWidth-16;
+ fraction=clamp(r,.1,.9);
+ let x=clamp(width*fraction,375,width-335);
+ grid.style.setProperty('--lhs',x+'px');
+ divider.setAttribute('aria-valuenow',Math.round(100*x/width));
+ if(remember)try{localStorage.setItem('timingDemoRatio',fraction)}catch{}
+ draw(true)
+}
+divider.onpointerdown=e=>{if(e.button||drag)return;resizing={x:e.clientX,w:grid.firstElementChild.clientWidth,r:fraction};divider.setPointerCapture(e.pointerId)};
+divider.onpointermove=e=>{if(resizing)resize((resizing.w+e.clientX-resizing.x)/(grid.clientWidth-16))};
+divider.onpointerup=()=>{if(resizing)resize(grid.firstElementChild.clientWidth/(grid.clientWidth-16),true);resizing=null};
+function abortResize(){if(resizing)resize(resizing.r);resizing=null}
+divider.onlostpointercapture=divider.onpointercancel=abortResize;
+divider.ondblclick=()=>resize(.5,true);
+divider.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();resize(fraction+(e.key==='ArrowLeft'?-.02:.02),true)}};
+window.addEventListener('keydown',e=>{if(e.key==='Escape')abortResize()});
+onblur=()=>{abortResize();cancel()};
+function remember(){historyStack.push({cues:structuredClone(cues),sel})}
+function refocus(offset){draw();words.focus();words.setSelectionRange(offset,offset)}
+words.oninput=()=>{if(!typing)remember();typing=true;cues[sel].text=words.value;draw()};
+words.onblur=()=>typing=false;
+$('line').onclick=()=>{remember();words.setRangeText('\n',words.selectionStart,words.selectionEnd,'end');cues[sel].text=words.value;refocus(words.selectionStart)};
+$('split').onclick=()=>{
+ let at=words.selectionStart,c=cues[sel],l=c.text.slice(0,at),r=c.text.slice(at);
+ if(!l.trim()||!r.trim()||at!==words.selectionEnd||c.b-c.a<2||new Intl.Segmenter().segment(c.text).containing(at)?.index!==at){
+ $('msg').textContent='请把文字光标放在需要拆开的两个字之间';words.focus();return}
+ stop();remember();
+ let t=clamp(Math.round(c.a+(c.b-c.a)*at/c.text.length),c.a+1,c.b-1);
+ cues.splice(sel,1,{...c,text:l,b:t},{a:t,b:c.b,text:r,review:true});
+ sel++;pos=t;refocus(0);$('msg').textContent='分界为建议时间，可调整后确认'
+};
+$('boundary').onclick=()=>{
+ let l=cues[sel-1],r=cues[sel];stop();
+ if(!l||pos<=l.a||pos>=r.b){$('msg').textContent='请先把播放头移到两段的时间范围内';return}
+ remember();l.b=r.a=pos;draw();$('msg').textContent='当前分界 '+fmt(pos)+'，等待确认'
+};
+$('approve').onclick=()=>{remember();delete cues[sel].review;draw();$('msg').textContent='已确认分界'};
+function join(i){
+ stop();remember();let a=cues[i],b=cues[i+1];
+ cues.splice(i,2,{...a,b:b.b,text:a.text+(/[a-z0-9]$/i.test(a.text)&&/^[a-z0-9]/i.test(b.text)?' ':'')+b.text});
+ sel=i;refocus(a.text.length);$('msg').textContent='已合并'
+}
+$('prev').onclick=()=>join(sel-1);$('next').onclick=()=>join(sel);$('undoText').onclick=()=>$('undo').click();
+onresize=()=>resize(fraction);reset();resize(fraction)
 </script></html>
