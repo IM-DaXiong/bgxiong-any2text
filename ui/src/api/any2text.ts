@@ -149,6 +149,10 @@ export const api = {
   saveCorrection: (projectId: string, expectedRevision: string, changes: Record<string, string>) =>
     invoke<Document>('save_correction', { projectId, expectedRevision, changes }),
   preview: (projectId: string, original: boolean, format: string, range: TimeRange | null, expectedRevision?: string) => invoke<string>('preview_export', { projectId, original, format, range, expectedRevision }),
+  exportBatch: (request: {
+    projectId: string; original: boolean; candidateId?: string; formats: string[];
+    folder: string; range: TimeRange | null; expectedRevision: string;
+  }) => invoke<string[]>('export_batch', request),
   export: (projectId: string, original: boolean, format: string, path: string, range: TimeRange | null, expectedRevision?: string) =>
     invoke<string>('export_document', { projectId, original, format, path, range, expectedRevision }),
   correct: (projectId: string, expectedRevision: string, full: boolean, textModel?: TextSelection) =>

@@ -439,6 +439,27 @@ pub fn preview_export(
 }
 
 #[tauri::command]
+pub async fn export_batch(
+    app: State<'_, Application>,
+    project_id: Uuid,
+    candidate_id: Option<Uuid>,
+    original: bool,
+    formats: Vec<String>,
+    folder: PathBuf,
+    range: Option<crate::export::TimeRange>,
+    expected_revision: Uuid,
+) -> Result<Vec<PathBuf>, String> {
+    let project = app.workspace.project(project_id)?;
+    crate::export::save_batch(&folder, &project.name, &formats, |format| {
+        if let Some(id) = candidate_id {
+            app.workspace.export_candidate(id, format)
+        } else {
+            crate::export::render(&app.workspace, project_id, original, format, range, Some(expected_revision))
+        }
+    })
+}
+
+#[tauri::command]
 pub fn export_document(
     app: State<'_, Application>,
     project_id: Uuid,

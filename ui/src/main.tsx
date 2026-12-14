@@ -93,7 +93,9 @@ function App() {
   const [candidateId, setCandidateId] = useState('');
   const [draftChanges, setDraftChanges] = useState<Record<number, string>>({});
   const [exportSource, setExportSource] = useState('correction');
-  const [format, setFormat] = useState('srt');
+  const [formats, setFormats] = useState(['srt']);
+  const format = formats[formats.length - 1];
+  const availableFormats = exportSource === 'candidate' ? ['txt', 'md'] : ['srt', 'vtt', 'txt', 'json'];
   const [selectionOnly, setSelectionOnly] = useState(false);
   const [preview, setPreview] = useState('');
   const player = useRef<HTMLMediaElement | null>(null);
@@ -342,7 +344,7 @@ function App() {
   useEffect(() => {
     let disposed = false;
     setPreview('');
-    if (page !== 4 || !project?.original) return;
+    if (page !== 4 || !format || !project?.original) return;
     const request = exportSource === 'candidate' && candidate && candidate.accepted && currentCandidate && !draftDirty && !dirty
       ? api.previewCandidate(candidate.id, format)
       : exportSource !== 'candidate' && (exportSource === 'original' || !dirty) && (!selectionOnly || range)
@@ -791,23 +793,45 @@ function App() {
         </div>)}
         {page === 4 && (!doc ? <p className="muted">请打开已取回原文的项目。</p> : <div className="columns">
           <section className="panel stack"><h2>导出设置</h2>
-            <label>来源<select value={exportSource} onChange={e => { setExportSource(e.target.value); setFormat(e.target.value === 'candidate' ? 'txt' : 'srt'); }}>
+            <label>来源<select value={exportSource} onChange={e => { setExportSource(e.target.value); setFormats([e.target.value === 'candidate' ? 'txt' : 'srt']); }}>
               <option value="correction">校订字幕</option><option value="original">只读识别原文</option><option value="candidate">已接受稿件</option>
             </select></label>
             {exportSource === 'candidate' && <label>稿件<select value={candidateId} onChange={e => { if (!draftDirty) setCandidateId(e.target.value); }}>
               <option value="">选择稿件</option>{candidates.filter(c => c.accepted && c.draft.sourceRevision === doc.revision).map(c => <option key={c.id} value={c.id}>{titleFor(c.draft.draftType)}</option>)}
             </select></label>}
-            <label>格式<select value={format} onChange={e => setFormat(e.target.value)}>{(exportSource === 'candidate' ? ['txt', 'md'] : ['srt', 'vtt', 'txt', 'json']).map(value => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select></label>
+            <div role="group" aria-label="导出格式" className="stack">
+              <span>导出格式</span>
+              <div className="export-formats">
+                {availableFormats.map(value => {
+                  const selected = formats.includes(value);
+                  return <Btn key={value} variant="ghost" aria-pressed={selected} disabled={busy}
+                    onClick={() => setFormats(selected ? formats.filter(f => f !== value) : [...formats, value])}>
+                    <span aria-hidden="true">{selected ? '✓' : ''}</span>{value.toUpperCase()}
+                  </Btn>;
+                })}
+              </div>
+            </div>
             {exportSource !== 'candidate' && <label>范围<select value={selectionOnly ? 'current' : 'all'} onChange={e => setSelectionOnly(e.target.value === 'current')}>
               <option value="all">全部字幕</option><option value="current" disabled={!active}>当前字幕所在时间范围</option>
             </select></label>}
-            <button className="primary" disabled={busy || (exportSource !== 'original' && dirty) || (exportSource !== 'candidate' && selectionOnly && !range) || (exportSource === 'candidate' && (!candidate?.accepted || !currentCandidate || draftDirty))} onClick={() => void action(async () => {
+            <Btn disabled={busy || !format || !expectedExport || (exportSource !== 'original' && dirty) || (exportSource !== 'candidate' && selectionOnly && !range) || (exportSource === 'candidate' && (!candidate?.accepted || !currentCandidate || draftDirty))} onClick={() => void action(async () => {
+              if (formats.length > 1) {
+                const folder = await open({ directory: true, multiple: false, title: '选择导出文件夹' });
+                if (!folder || !expectedExport) return;
+                const files = await api.exportBatch({
+                  projectId, formats, folder, expectedRevision: expectedExport,
+                  original: exportSource === 'original', candidateId: exportSource === 'candidate' ? candidate?.id : undefined,
+                  range: exportSource === 'candidate' ? null : range,
+                });
+                setNotice(`已导出 ${files.length} 份文件到 ${folder}：${files.map(file => file.split(/[\\/]/).pop()).join('、')}`);
+                return;
+              }
               const path = await save({ defaultPath: `${project?.name.replace(/\.[^.]+$/, '') ?? 'bgxiong-any2text'}.${format}`, filters: [{ name: format.toUpperCase(), extensions: [format] }] });
               if (!path) return;
               const saved = exportSource === 'candidate' && candidate ? await api.exportCandidate(candidate.id, format, path) : await api.export(projectId, exportSource === 'original', format, path, range, expectedExport);
               setNotice(`已导出 ${saved}`);
-            })}>保存到文件</button>
-          </section><section className="panel stack"><h2>内容预览</h2><pre>{preview}</pre></section>
+            })}>{busy ? '处理中…' : formats.length > 1 ? `保存 ${formats.length} 份文件` : '保存到文件'}</Btn>
+          </section><section className="panel stack"><h2>内容预览{format && ` · ${format.toUpperCase()}`}</h2><pre>{preview}</pre></section>
         </div>)}
         {phase && <SubtitleDialog compact title="自动校订" locked={!cancelAuto.current} close={cancelCorrection} footer={
           <Btn variant="ghost" disabled={!cancelAuto.current || cancelAuto.current.signal.aborted} onClick={cancelCorrection}>取消任务</Btn>}>

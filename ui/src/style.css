@@ -224,3 +224,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflo
 .project-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 header .project-picker { flex: 1; min-width: 0; flex-wrap: nowrap; }
 header .project-picker select { min-width: 0; width: min(320px, 60%); }
+
+.export-formats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.export-formats button { min-height: 46px; position: relative; border: 1px solid var(--border); border-radius: 8px; }
+.export-formats button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.export-formats button span[aria-hidden] { position: absolute; inset-inline-start: 10px; color: var(--accent); }

@@ -119,9 +119,67 @@ pub fn save(path: &Path, format: &str, text: &str) -> Result<(), String> {
         return Err("文件扩展名与所选导出格式不一致".into());
     }
     let folder = path.parent().ok_or("无效的导出文件夹")?;
+    stage(folder, text)?.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn stage(folder: &Path, text: &str) -> Result<tempfile::NamedTempFile, String> {
     let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
     temp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    temp.persist(path).map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(temp)
+}
+
+pub fn save_batch(
+    folder: &Path,
+    name: &str,
+    formats: &[String],
+    render: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err("请重新选择导出文件夹".into());
+    }
+    if !(2..=4).contains(&formats.len()) || formats.iter().enumerate().any(|(i, f)| {
+        !matches!(f.as_str(), "srt" | "vtt" | "txt" | "json" | "md") || formats[..i].contains(f)
+    }) {
+        return Err("请重新选择导出格式".into());
+    }
+    let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("Any2Text");
+    // Finish rendering and syncing every format before publishing any of them.
+    let mut staged = Vec::new();
+    for format in formats {
+        staged.push(stage(folder, &render(format)?)?);
+    }
+    for n in 1..=10000 {
+        let base = if n == 1 { stem.to_owned() } else { format!("{stem} ({n})") };
+        let paths: Vec<_> = formats.iter().map(|f| folder.join(format!("{base}.{f}"))).collect();
+        if paths.iter().any(|p| p.exists()) {
+            continue;
+        }
+        for (i, temp) in staged.into_iter().enumerate() {
+            if let Err(e) = temp.persist_noclobber(&paths[i]) {
+                return Err(format!("已保存 {i} 份，无法写入 {}，请选择其他文件夹：{}", paths[i].display(), e.error));
+            }
+        }
+        return Ok(paths);
+    }
+    Err("同名文件过多，请选择其他文件夹".into())
+}
+
+#[test]
+fn batch_keeps_existing_files_and_stages_before_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let formats = ["srt".into(), "txt".into()];
+    std::fs::write(folder.join("a.b.txt"), "old").unwrap();
+    let paths = save_batch(folder, "a.b.mp4", &formats, |f| Ok(f.into())).unwrap();
+    for (path, f) in paths.iter().zip(&formats) {
+        assert_eq!(path, &folder.join(format!("a.b (2).{f}")));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), *f);
+    }
+    assert_eq!(std::fs::read_to_string(folder.join("a.b.txt")).unwrap(), "old");
+    assert!(save_batch(folder, "bad.wav", &formats, |f| {
+        if f == "txt" { Err("invalid".into()) } else { Ok(f.into()) }
+    }).is_err());
+    assert_eq!(folder.read_dir().unwrap().count(), 3);
 }

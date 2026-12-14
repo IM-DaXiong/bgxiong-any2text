@@ -67,6 +67,7 @@ pub fn run() {
             application::save_subtitle_revision,
             application::preview_export,
             application::export_document,
+            application::export_batch,
             application::submit_subtitle_correct,
             application::subtitle_correct_result,
             application::commit_auto_subtitles,
