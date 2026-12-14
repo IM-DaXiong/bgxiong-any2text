@@ -78,7 +78,7 @@ createRoot(document.getElementById('root')).render(el(App))
                 button('一键自动校订').click()
                 button('全自动校订 · 无法对齐时保留原分段').click()
                 button('取消').click()
-                assert t.locator('.ui-chrome-textarea__font-size button').first.bounding_box()['height']==28
+                assert t.locator('.ui-chrome-textarea__font-size button').first.bounding_box()['height']==16
                 assert t.evaluate('checkLogic()')==[1,4500,1,1,1,1]
                 print(w,t.locator('.subtitle-heading,.subtitle-tools,.ui-chrome-textarea__font-size button,.subtitle-footer').evaluate_all('els=>els.map(e=>[e.className.slice(0,22),e.offsetHeight,e.getBoundingClientRect().top])'))
                 button('预览自动分段').click()

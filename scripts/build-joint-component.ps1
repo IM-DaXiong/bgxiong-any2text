@@ -36,6 +36,7 @@ try {
         sourceCommit = $source
         sourceDirty = [bool](& git status --porcelain --untracked-files=normal)
         protocolVersion = 1
+        textModelsSchemaSha256 = (Get-FileHash -LiteralPath (Join-Path $root 'contracts/v1/text-models.schema.json') -Algorithm SHA256).Hash.ToLowerInvariant()
         subtitleSchemaSha256 = (Get-FileHash -LiteralPath (Join-Path $root 'contracts/v1/subtitle-correct.schema.json') -Algorithm SHA256).Hash.ToLowerInvariant()
         schemaSha256 = (Get-FileHash -LiteralPath $schema -Algorithm SHA256).Hash.ToLowerInvariant()
         executable = 'bgxiong-any2text.exe'

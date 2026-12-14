@@ -408,7 +408,7 @@ pub fn export_document(
 
 #[tauri::command]
 pub async fn submit_subtitle_correct(
-    app: State<'_, Application>, project_id: Uuid, expected_revision: Uuid, full: bool,
+    app: State<'_, Application>, project_id: Uuid, expected_revision: Uuid, full: bool, text_model: Option<serde_json::Value>,
 ) -> Result<LocalJob, String> {
     let document = app.workspace.document(project_id, false)?;
     if document.revision != expected_revision || document.entries.is_empty() {
@@ -431,9 +431,10 @@ pub async fn submit_subtitle_correct(
     let snapshot = serde_json::to_vec(&json!({"sourceRevision":expected_revision,"segments":segments}))
         .map_err(|e| e.to_string())?;
     let input = service.prepare_text(&project.service_id, snapshot).await?;
-    let request = Request { client_request_id: Uuid::new_v4(),
+    let mut request = Request { client_request_id: Uuid::new_v4(),
         operation: json!({"kind":"subtitleCorrect","inputRef":input.input_ref,
             "inputFingerprint":input.fingerprint,"full":full}) };
+    if let Some(choice) = text_model { request.operation["textModel"] = choice; }
     let _guard = app.job_operations.lock().await;
     app.workspace.add_job(&project, request.clone(), Some(expected_revision))?;
     let remote = service.submit(&project.service_id, &request).await?;
@@ -496,6 +497,7 @@ pub async fn submit_organize(
     expected_revision: Uuid,
     draft_type: String,
     mode: String,
+    text_model: Option<serde_json::Value>,
 ) -> Result<LocalJob, String> {
     let document = app.workspace.document(project_id, false)?;
     if document.revision != expected_revision || document.entries.is_empty() {
@@ -523,11 +525,12 @@ pub async fn submit_organize(
     )
     .map_err(|e| e.to_string())?;
     let input = service.prepare_text(&project.service_id, snapshot).await?;
-    let request = Request {
+    let mut request = Request {
         client_request_id: Uuid::new_v4(),
         operation: json!({"kind":"organize","inputRef":input.input_ref,
         "inputFingerprint":input.fingerprint,"draftType":draft_type,"mode":mode}),
     };
+    if let Some(choice) = text_model { request.operation["textModel"] = choice; }
     let _guard = app.job_operations.lock().await;
     app.workspace
         .add_job(&project, request.clone(), Some(expected_revision))?;

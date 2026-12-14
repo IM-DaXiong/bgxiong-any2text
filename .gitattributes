@@ -1,2 +1,3 @@
 ui/src/shortcuts/any2text-shortcuts.generated.json text eol=lf
 contracts/v1/subtitle-correct.schema.json text eol=lf
+contracts/v1/text-models.schema.json text eol=lf

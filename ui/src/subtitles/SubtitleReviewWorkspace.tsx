@@ -12,12 +12,12 @@ import { getChord, shortcutProps, type useSubtitleBindings } from './useSubtitle
 const PAGE_SIZE = 80;
 
 export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId, select, change, undo, canUndo, dirty, busy,
-  revisions, checkout, save, automate, modelAvailable, checked, organize, exportPage, media, play, stop, seekPlayback, positionMs, bindings, reportError }: {
+  revisions, checkout, save, automate, textPicker, modelAvailable, checked, organize, exportPage, media, play, stop, seekPlayback, positionMs, bindings, reportError }: {
   draft: Correction; doc: Document; rawDoc?: Document; activeId: string; revealId: string;
   select(id: string, time?: number): void;
   change(draft: Correction, activeId?: string, coalesce?: boolean): void;
   undo(): void; canUndo: boolean; dirty: boolean; busy: boolean;
-  revisions: DocumentRevision[]; checkout(revision: string): void; save(): void; automate(full: boolean, model: boolean): void; modelAvailable: boolean; checked: boolean;
+  revisions: DocumentRevision[]; checkout(revision: string): void; save(): void; automate(full: boolean, model: boolean): void; textPicker?: ReactNode; modelAvailable: boolean; checked: boolean;
   organize(): void; exportPage(): void; media: ReactNode;
   play(range: TimeRange, loop: boolean, failed: (error: string) => void): void; stop(): void;
   seekPlayback(ms: number): void; positionMs: number;
@@ -200,13 +200,14 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
       <Btn variant={!showList?'accent':'ghost'} aria-pressed={!showList} onClick={() => setShowList(false)}>校订字幕</Btn>
     </div>
     <section className="panel subtitle-pane subtitle-list-pane">
-      <h2>定位与字幕</h2>
       {media}
-      <SingleLineTextField label="搜索字幕" type="search" hideLabel value={query}
-        onValue={value => { setQuery(value); setPage(0); }} placeholder="搜索字幕" />
-      <div className="row">
-        {button('previousSegment', '上一段', filteredIndex <= 0)}
-        {button('nextSegment', '下一段', filteredIndex < 0 || filteredIndex + 1 >= visible.length)}
+      <div className="subtitle-search">
+        <SingleLineTextField label="搜索字幕" type="search" hideLabel value={query}
+          onValue={value => { setQuery(value); setPage(0); }} placeholder="搜索字幕" />
+        <div className="row">
+          {button('previousSegment', '上一段', filteredIndex <= 0)}
+          {button('nextSegment', '下一段', filteredIndex < 0 || filteredIndex + 1 >= visible.length)}
+        </div>
       </div>
       <div className="subtitle-rows" role="group" aria-label="字幕列表">
         {!visible.length && <p>{draft.entries.length ? '没有匹配的字幕。' : '当前没有可显示的字幕。'}</p>}
@@ -296,8 +297,9 @@ export function SubtitleReviewWorkspace({ draft, doc, rawDoc, activeId, revealId
       <div className="stack">
         <UiChromeSelect label="校订范围" value={model?'text':'timing'} onChange={e => setModel(e.target.value==='text')}>
           <option value="timing">本地分段与时间校订</option>
-          {modelAvailable && <option value="text">文字、标点、分段与时间（默认文本模型）</option>}
+          {modelAvailable && <option value="text">文字、标点、分段与时间{!textPicker && '（默认文本模型）'}</option>}
         </UiChromeSelect>
+        {model && textPicker}
         <Btn variant={!full?'accent':'ghost'} aria-pressed={!full} onClick={() => setFull(false)}>智能校订 · 疑难分界留待复核</Btn>
         <Btn variant={full?'accent':'ghost'} aria-pressed={full} onClick={() => setFull(true)}>全自动校订 · 无法对齐时保留原分段</Btn>
       </div>

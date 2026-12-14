@@ -72,11 +72,32 @@ progress { width: min(260px, 65%); accent-color: var(--accent); }
 .segments button { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 10px; text-align: start; }
 .segments span, .draft-block, .job { overflow-wrap: anywhere; }
 .segments time { color: var(--text2); }
-.waveform { flex: 1; display: grid; min-width: 150px; height: 42px; background: var(--accent-soft); border-radius: 6px; }
-.waveform > * { grid-area: 1 / 1; }
-.wave-bars { display: flex; align-items: center; gap: 1px; padding: 4px; height: 42px; }
-.wave-bars i { flex: 1; background: var(--accent); opacity: .5; }
-.waveform input { width: 100%; padding: 0; margin: 0; border: 0; background: transparent; accent-color: var(--accent); }
+.player-heading, .player-controls, .player-options { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.player-heading, .player-controls { justify-content: space-between; }
+.player-heading button, .player-controls button, .subtitle-search button { min-height: 30px; padding: 4px 8px; }
+.player-controls time { white-space: nowrap; font-size: 13px; }
+.player-controls time span { color: var(--text2); }
+.player-options { margin-left: auto; gap: 4px; }
+.player-options button:first-child { min-width: 58px; }
+.player-volume { width: 68px; margin-inline: 6px 10px; }
+.player-volume:focus-within, .waveform:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.subtitle-player { display: grid; gap: 8px; background: var(--bg); padding: 10px; border-radius: var(--radius); border: 1px solid var(--border); }
+.subtitle-player audio { display: none; }
+.subtitle-player video { display: block; cursor: pointer; }
+.subtitle-player:fullscreen { grid-template-rows: minmax(0,1fr) auto auto; }
+.subtitle-player:fullscreen video { max-height: none; height: 100%; }
+.waveform { position: relative; height: 52px; background: var(--surface2); border-radius: 4px; overflow: hidden; }
+.waveform::before { content: ""; position: absolute; inset: 50% 0 auto; height: 1px; background: var(--text2); opacity: .45; }
+.wave-bars { display: flex; align-items: center; gap: 1px; position: absolute; inset: 5px 0; }
+.wave-bars i { flex: 1; background: var(--text2); opacity: .65; border-radius: 1px; }
+.wave-bars i.played { background: var(--accent); opacity: .9; }
+.wave-progress { position: absolute; height: 100%; background: var(--accent-soft); }
+.wave-progress::after { content: ""; position: absolute; height: 100%; width: 2px; right: -1px; background: var(--accent); }
+.wave-progress::before { content: ""; position: absolute; right: -5px; border: 5px solid transparent; border-top: 7px solid var(--accent); }
+/* Extend the shared slider's pointer surface to the full waveform height. */
+.waveform > div:last-child > div { height: 100% !important; }
+.subtitle-search { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: center; }
+.subtitle-search > :first-child { min-width: 0; }
 .draft-block { border-top: 1px solid var(--border); padding-top: 8px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflow-y: auto; font: 13px/1.6 ui-monospace, Consolas, monospace; }
 @media (max-width: 1100px) { .shell { grid-template-columns: 130px minmax(0, 1fr); } }
@@ -93,7 +114,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflo
 .subtitle-workspace { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; flex: 1; min-height: 0; }
 .subtitle-pane { display: flex; flex-direction: column; min-height: 0; gap: 10px; overflow: auto; }
 .subtitle-pane > :not(.subtitle-rows) { flex: 0 0 auto; }
-.subtitle-pane audio { min-height: 38px; }
+
 .subtitle-rows { flex: 1 1 auto; min-height: 100px; overflow-y: auto; }
 .subtitle-text, .subtitle-rows span, .subtitle-boundary p, .subtitle-preview p { white-space: pre-wrap; overflow-wrap: anywhere; line-break: strict; min-width: 0; }
 .subtitle-edit-pane { overflow: hidden; }
@@ -106,10 +127,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflo
 .subtitle-tools { gap: 4px; }
 .subtitle-tools button, .subtitle-footer button { min-height: 32px; padding: 4px 8px; }
 .subtitle-editor-shell { min-width: 0; }
-:is(.subtitle-editor-shell,.draft-block .ui-edge-resize-shell) { --textarea-history-icon-box: 28px; }
-:is(.subtitle-editor-shell,.draft-block) .ui-chrome-textarea__font-size button {
-  width: 28px !important; height: 28px !important; min-height: 0; padding: 0; display: grid; place-items: center; line-height: 1;
-}
+.ui-chrome-textarea__font-size button { min-height: 0; }
 .subtitle-stage, .subtitle-mask { position: fixed; inset: 0; }
 .subtitle-stage > h3 { display: none; }
 .subtitle-dialog {

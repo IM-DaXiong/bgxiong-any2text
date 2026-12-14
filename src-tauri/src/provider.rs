@@ -14,6 +14,8 @@ pub struct Capabilities {
     pub endpoint_instance: String,
     pub service_id: String,
     pub models: Vec<Model>,
+    #[serde(default)]
+    pub text_models: Option<Vec<Value>>,
     pub operations: Vec<String>,
     pub input_mode: String,
     pub max_input_bytes: u64,

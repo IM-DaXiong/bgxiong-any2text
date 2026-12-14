@@ -16,7 +16,10 @@ export interface Model {
   issues: string[];
 }
 
+import type { StandaloneTextModel, freezeTextChoice } from '../uiChrome';
+type TextSelection = ReturnType<typeof freezeTextChoice>;
 export interface Capabilities {
+  textModels?: StandaloneTextModel[];
   providerId: string;
   endpointInstance: string;
   serviceId: string;
@@ -107,13 +110,13 @@ export const api = {
   preview: (projectId: string, original: boolean, format: string, range: TimeRange | null, expectedRevision?: string) => invoke<string>('preview_export', { projectId, original, format, range, expectedRevision }),
   export: (projectId: string, original: boolean, format: string, path: string, range: TimeRange | null, expectedRevision?: string) =>
     invoke<string>('export_document', { projectId, original, format, path, range, expectedRevision }),
-  correct: (projectId: string, expectedRevision: string, full: boolean) =>
-    invoke<LocalJob>('submit_subtitle_correct', {projectId, expectedRevision, full}),
+  correct: (projectId: string, expectedRevision: string, full: boolean, textModel?: TextSelection) =>
+    invoke<LocalJob>('submit_subtitle_correct', {projectId, expectedRevision, full, textModel}),
   corrected: (requestId: string) => invoke<string[]>('subtitle_correct_result', {requestId}),
   commitAuto: (projectId: string, expectedRevision: string, correction: Correction, report: CorrectionReport, requestId?: string) =>
     invoke<Document>('commit_auto_subtitles', {projectId, expectedRevision, correction, report, requestId}),
-  organize: (projectId: string, expectedRevision: string, draftType: string, mode: string) =>
-    invoke<LocalJob>('submit_organize', { projectId, expectedRevision, draftType, mode }),
+  organize: (projectId: string, expectedRevision: string, draftType: string, mode: string, textModel?: TextSelection) =>
+    invoke<LocalJob>('submit_organize', { projectId, expectedRevision, draftType, mode, textModel }),
   candidates: (projectId: string) => invoke<Candidate[]>('candidates', { projectId }),
   saveCandidate: (id: string, expectedRevision: string, blocks: string[]) =>
     invoke<Candidate>('save_candidate', { id, expectedRevision, blocks }),

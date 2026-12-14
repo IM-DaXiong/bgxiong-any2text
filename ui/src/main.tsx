@@ -7,8 +7,9 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { api, type Candidate, type Capabilities, type Document, type DocumentRevision, type ImportProgress, type LocalJob, type Project } from './api/any2text';
 import { isThemeId, themeIds, themeMeta, useAppearance } from './theme';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { SubtitlePlayer } from './subtitles/SubtitlePlayer';
 import { SubtitleDialog } from './subtitles/SubtitleDialog';
-import { Btn, NativeDialog, UiChromeTextarea, standaloneRichPlainHost, UiRangeSlider } from './uiChrome';
+import { StandaloneTextModelPicker, freezeTextChoice, type StandaloneTextModel, Btn, NativeDialog, UiChromeTextarea, standaloneRichPlainHost } from './uiChrome';
 import { SubtitleReviewWorkspace } from './subtitles/SubtitleReviewWorkspace';
 import { entryRange, fromDocument } from './subtitles/subtitleDraft';
 import { useSubtitleBindings } from './subtitles/useSubtitleShortcuts';
@@ -75,7 +76,12 @@ function App() {
   const [mediaPath, setMediaPath] = useState('');
   const [mediaError, setMediaError] = useState('');
   const [positionMs, setPositionMs] = useState(0);
-  const [waveformDetail, setWaveformDetail] = useState(false);
+  const [selectedText, selectText] = useState<StandaloneTextModel>();
+  const textModels = capabilities?.textModels ?? [];
+  const textModel = textModels.find(m => m.profileId === selectedText?.profileId && m.model === selectedText.model)
+    ?? textModels.find(m => m.isDefault) ?? textModels[0];
+  const textPicker = textModel && <StandaloneTextModelPicker models={textModels} selected={textModel}
+    select={selectText} disabled={busy} />;
   const [draftType, setDraftType] = useState('spokenScript');
   const [mode, setMode] = useState('faithful');
   const [candidates, setCandidates] = useState<Candidate[]>([]);
@@ -354,7 +360,6 @@ function App() {
       nextSeek.current = undefined;
     }
   };
-  const mediaRef = (element: HTMLMediaElement | null) => { player.current = element; };
   const mediaSource = mediaPath ? convertFileSrc(mediaPath) : '';
   const reviewCleanup = useRef<() => void>(() => {});
   const stopReviewPlayback = useCallback(() => {
@@ -436,6 +441,7 @@ function App() {
     setPhase('正在取消');
   };
   const automate = async (full: boolean, model: boolean, ready?: LocalJob) => {
+    const frozen = model && !ready && textModel ? freezeTextChoice(textModel) : undefined;
     const owner = ready?.projectId ?? projectId;
     const controller = new AbortController();
     const {signal} = controller;
@@ -448,7 +454,7 @@ function App() {
       let input = fromDocument(source);
       const changed: string[] = [], protectedIds: string[] = [];
       if (model) {
-        job ??= await api.correct(owner,source.revision,full);
+        job ??= await api.correct(owner,source.revision,full,frozen);
         const id = job.request.clientRequestId;
         const deadline = Date.now() + 30*60_000;
         while (!signal.aborted && job.remote?.status !== 'resultReady') {
@@ -552,9 +558,6 @@ function App() {
     });
     return () => { void listener.then(unlisten => unlisten()).catch(() => {}); };
   }, [requestWindowClose]);
-  const peaks = doc?.waveformPeaks ?? [];
-  const peakBars = waveformDetail ? peaks : peaks.filter((_, index) => index % 4 === 0)
-    .map((_, index) => Math.max(...peaks.slice(index * 4, index * 4 + 4)));
   const trackPosition = () => setPositionMs(Math.round((player.current?.currentTime ?? 0) * 1000));
   const canSubmit = serviceMatches && chosen?.installed && !chosen.issues.length && chosen.timings.some(t => t === 'segmentTimed' || t === 'unitTimed') && chosen.languages.includes(language);
 
@@ -671,34 +674,28 @@ function App() {
         {(page === 2 || page === 4) && timingReview && <p className="notice" role="status">{timingReview.message}</p>}
         {page === 2 && (!doc || !draft ? <p className="muted">请打开已取回原文的项目。</p> :
           <SubtitleReviewWorkspace key={projectId + ':' + doc.original} draft={draft} doc={doc} rawDoc={rawDoc}
-            checked={checkedRevision === doc.revision} modelAvailable={!!serviceMatches && !!capabilities?.operations.includes('subtitleCorrect')}
+            textPicker={textPicker} checked={checkedRevision === doc.revision} modelAvailable={!!serviceMatches && !!capabilities?.operations.includes('subtitleCorrect')}
             automate={(full,model) => void action(() => automate(full,model))}
             activeId={activeId} revealId={revealId} select={seek} change={changeDraft} undo={undoDraft} canUndo={history.current.length > 0}
             dirty={dirty} busy={busy} revisions={revisions} checkout={checkoutSubtitle} save={() => void action(async () => { await persistSubtitle(); })}
             organize={() => setPage(3)} exportPage={() => setPage(4)} play={playReview} stop={stopReviewPlayback} seekPlayback={seekWithinReview} positionMs={positionMs}
             bindings={bindings} reportError={reason => setError(String(reason))} media={<>
-              <div className="row"><Btn variant="ghost" disabled={busy} onClick={() => void action(async () => {
+            <SubtitlePlayer key={mediaSource} player={player} source={mediaSource}
+              audio={/\.(wav|mp3|m4a|aac|flac|ogg)$/i.test(mediaPath)} peaks={doc.waveformPeaks ?? []}
+              position={positionMs} length={project?.input.durationMs ?? 0} format={duration}
+              track={trackPosition} ready={mediaReady} fail={setMediaError}
+              seek={ms => {
+                const segment = draft.entries.findLast(item => (entryRange(draft, item)?.startMs ?? Infinity) <= ms);
+                seek(segment?.id ?? draft.entries[0]?.id ?? '', ms);
+              }}
+              relocate={<Btn variant="ghost" disabled={busy} onClick={() => void action(async () => {
                 const path = await open({ multiple: false, filters: mediaFilters });
                 if (typeof path === 'string') {
                   stopReviewPlayback(); nextSeek.current = undefined;
                   await api.relocate(projectId, path); await loadProjects();
                   setMediaPath(await api.playback(projectId)); setMediaError('');
                 }
-              })}>重新定位素材</Btn></div>
-            {mediaSource && (/\.(wav|mp3|m4a|aac|flac|ogg)$/i.test(mediaPath)
-              ? <audio ref={mediaRef} controls src={mediaSource} onLoadedMetadata={mediaReady} onTimeUpdate={trackPosition} onError={() => setMediaError('当前编码无法直接播放')} />
-              : <video ref={mediaRef} controls src={mediaSource} onLoadedMetadata={mediaReady} onTimeUpdate={trackPosition} onError={() => setMediaError('当前编码无法直接播放')} />)}
-            {!!peakBars.length && project && <div className="row wave-row">
-              <div className="waveform">
-                <div className="wave-bars" aria-hidden="true">{peakBars.map((value,index) => <i key={index} style={{ height:`${Math.max(3, value * 100)}%` }} />)}</div>
-                <UiRangeSlider aria-label="波形定位" min={0} max={project.input.durationMs} step={10}
-                  value={positionMs} onChange={ms => {
-                    const segment = draft.entries.findLast(item => (entryRange(draft, item)?.startMs ?? Infinity) <= ms);
-                    if (segment) seek(segment.id, ms);
-                  }} />
-              </div>
-              <Btn variant="ghost" aria-pressed={waveformDetail} onClick={() => setWaveformDetail(!waveformDetail)}>波形细节</Btn>
-            </div>}
+              })}>重新定位素材</Btn>}/>
             {mediaError && <p className="muted">{mediaError}</p>}
             </>} />)}
         {page === 3 && (!doc ? <p className="muted">请先取回转写结果。</p> : <div className="columns editor">
@@ -722,11 +719,12 @@ function App() {
             })}>{candidate.accepted && !draftDirty ? '已接受' : '接受稿件'}</button></div>}
           </section>
           <section className="panel stack"><h2>整理设置</h2>
+            {textPicker}
             <label>类型<select value={draftType} onChange={e => setDraftType(e.target.value)}><option value="spokenScript">口播稿</option><option value="literaryScript">文学剧本</option></select></label>
             <label>方式<select value={mode} onChange={e => setMode(e.target.value)}><option value="faithful">忠实整理</option><option value="creative">创作改编</option></select></label>
             {attached && !capabilities?.operations.includes('organize') && <p className="muted">比格熊整理服务尚未就绪，请检查默认文本模型。</p>}
             <button className="primary" disabled={busy || dirty || draftDirty || !!draft?.reviewGroups.length || !serviceMatches || !capabilities?.operations.includes('organize') || !doc.segments.length} onClick={() => void action(async () => {
-              try { await api.organize(projectId, doc.revision, draftType, mode); } finally { await loadJobs(); setPage(1); }
+              try { await api.organize(projectId, doc.revision, draftType, mode, textModel && freezeTextChoice(textModel)); } finally { await loadJobs(); setPage(1); }
             })}>生成候选稿</button>
           </section>
         </div>)}
