@@ -2,3 +2,4 @@ ui/src/shortcuts/any2text-shortcuts.generated.json text eol=lf
 contracts/v1/subtitle-correct.schema.json text eol=lf
 contracts/v1/text-models.schema.json text eol=lf
 contracts/v1/service-provider.schema.json text eol=lf
+src-tauri/gen/schemas/*.json text eol=lf
