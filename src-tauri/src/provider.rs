@@ -29,12 +29,44 @@ pub struct Capabilities {
 pub struct Model {
     pub id: String,
     pub name: String,
+    pub is_default: bool,
+    pub can_prepare: bool,
     pub languages: Vec<String>,
     pub timings: Vec<String>,
     pub installed: bool,
     pub ready: bool,
     pub inference_ready: bool,
     pub issues: Vec<String>,
+}
+
+/// Resolve a single authorized model before importing any media.
+pub fn select_asr<'a>(
+    models: &'a [Model],
+    requested: Option<&str>,
+    language: &str,
+) -> Result<(&'a Model, &'static str), String> {
+    let mut matches = models.iter().filter(|m| match requested {
+        Some(id) => m.id == id,
+        None => m.is_default,
+    });
+    let model = matches.next().ok_or(if requested.is_some() {
+        "指定的识别模型不存在，请刷新模型列表"
+    } else {
+        "比格熊未设置本地默认识别模型，请设置默认或指定模型"
+    })?;
+    if matches.next().is_some() || model.id.trim().is_empty() {
+        return Err("比格熊返回的识别模型身份不唯一或为空，请检查模型配置".into());
+    }
+    if !model.can_prepare {
+        return Err(format!("{} 暂不可用，请在比格熊检查识别资源和运行环境", model.name));
+    }
+    if !model.languages.iter().any(|l| l == language) {
+        return Err(format!("{} 不支持语言 {language}", model.name));
+    }
+    let timing = ["unitTimed", "segmentTimed"].into_iter()
+        .find(|t| model.timings.iter().any(|value| value == t))
+        .ok_or_else(|| format!("{} 不支持字幕时间戳", model.name))?;
+    Ok((model, timing))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,4 +191,57 @@ pub trait ServiceProvider: Send + Sync {
     ) -> Result<(), String>;
     async fn acknowledge(&self, service_id: &str, task: &str, digest: &str) -> Result<(), String>;
     async fn disconnect(&self);
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(id: &str, default: bool) -> Model {
+        serde_json::from_value(json!({
+            "id": id, "name": id, "isDefault": default, "canPrepare": true,
+            "installed": true, "ready": !default, "inferenceReady": !default, "issues": [],
+            "languages": ["zh"], "timings": ["segmentTimed", "unitTimed"]
+        })).unwrap()
+    }
+
+    #[test]
+    fn cold_default_and_explicit_choice_ignore_order() {
+        let mut models = [entry("whisper", false), entry("qwen", true)];
+        for _ in 0..2 {
+            let (chosen, timing) = select_asr(&models, None, "zh").unwrap();
+            assert_eq!((chosen.id.as_str(), timing), ("qwen", "unitTimed"));
+            assert_eq!(select_asr(&models, Some("whisper"), "zh").unwrap().0.id, "whisper");
+            models.reverse();
+        }
+        models[1].is_default = false;
+        models[0].is_default = true;
+        models[0].timings.pop();
+        assert_eq!(select_asr(&models, None, "zh").unwrap().1, "segmentTimed");
+    }
+
+    #[test]
+    fn no_guessing_when_selection_is_missing_ambiguous_or_unusable() {
+        let mut models = [entry("other", false), entry("default", true)];
+        assert!(select_asr(&models[..1], None, "zh").is_err());
+        assert!(select_asr(&models, Some("absent"), "zh").is_err());
+        models[0].is_default = true;
+        assert!(select_asr(&models, None, "zh").is_err());
+        models[0].is_default = false;
+        models[1].can_prepare = false;
+        assert!(select_asr(&models, None, "zh").is_err());
+        assert!(select_asr(&models, Some("default"), "zh").is_err());
+        models[1].can_prepare = true;
+        models[1].languages.clear();
+        assert!(select_asr(&models, None, "zh").is_err());
+        models[1].languages.push("zh".into());
+        models[1].timings.clear();
+        assert!(select_asr(&models, None, "zh").is_err());
+        for key in ["isDefault", "canPrepare"] {
+            let mut value = serde_json::to_value(&models[0]).unwrap();
+            value.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<Model>(value).is_err());
+        }
+    }
 }

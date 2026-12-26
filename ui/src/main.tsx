@@ -61,7 +61,7 @@ function App() {
   const choosingMedia = useRef(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [modelId, setModelId] = useState('');
+  const [selectedModelId, setSelectedModelId] = useState('');
   const [track, setTrack] = useState(0);
   const [language, setLanguage] = useState('zh');
   const [doc, setDoc] = useState<Document>();
@@ -104,13 +104,11 @@ function App() {
   const project = projects.find(p => p.id === projectId);
   const timingReview = jobs.find(job => job.projectId === projectId && !!project?.original &&
     job.document === project.original && job.remote?.error?.code === 'timingReviewRequired')?.remote?.error;
-  const chosen = capabilities?.models.find(m => m.id === modelId);
+  const defaults = capabilities?.models.filter(m => m.isDefault) ?? [];
+  const defaultModel = defaults.length === 1 ? defaults[0] : undefined;
+  const chosen = selectedModelId ? capabilities?.models.find(m => m.id === selectedModelId) : defaultModel;
   const attached = !!capabilities && !serviceIssue;
-  const needsAsrSetup = attached && (
-    (chosen && (!chosen.installed || chosen.issues.some(issue =>
-      issue === 'asr.modelUnavailable' || issue === 'asr.runtimeNotVerified'))) ||
-    !capabilities.models.some(model => model.installed && !model.issues.length && model.timings.some(t => t === 'segmentTimed' || t === 'unitTimed'))
-  );
+  const needsAsrSetup = attached && (chosen ? !chosen.canPrepare : !capabilities.models.some(m => m.canPrepare));
   const { appearance, setAppearance } = useAppearance(capabilities);
   const serviceMatches = attached && !!project && project.serviceId === capabilities.serviceId && project.providerId === capabilities.providerId;
   const draft = useMemo(() => edited ?? (doc ? fromDocument(doc) : undefined), [edited, doc]);
@@ -176,17 +174,6 @@ function App() {
     const timer = window.setInterval(tick, 5000);
     return () => window.clearInterval(timer);
   }, [autoConnect, attached, connectService]);
-
-  useEffect(() => {
-    if (!capabilities) return;
-    setModelId(previous => {
-      if (capabilities.models.some(model => model.id === previous)) return previous;
-      const ready = capabilities.models.filter(model => model.installed && !model.issues.length &&
-        model.timings.some(t => t === 'segmentTimed' || t === 'unitTimed') && model.languages.includes(language));
-      return ready.find(model => model.id === 'asr-offline:qwen3_asr')?.id ??
-        (ready.length === 1 ? ready[0].id : '');
-    });
-  }, [capabilities, language]);
 
   useEffect(() => {
     if (!providerOpen) return;
@@ -609,7 +596,7 @@ function App() {
     return () => { void listener.then(unlisten => unlisten()).catch(() => {}); };
   }, [requestWindowClose]);
   const trackPosition = () => setPositionMs(Math.round((player.current?.currentTime ?? 0) * 1000));
-  const canSubmit = serviceMatches && chosen?.installed && !chosen.issues.length && chosen.timings.some(t => t === 'segmentTimed' || t === 'unitTimed') && chosen.languages.includes(language);
+  const canSubmit = serviceMatches && chosen?.canPrepare && chosen.timings.some(t => t === 'segmentTimed' || t === 'unitTimed') && chosen.languages.includes(language);
 
   return <><WindowTitleBar onError={setError} onClose={requestWindowClose} /><div className={page === 2 ? 'shell subtitle-shell' : 'shell'}>
     <aside><nav aria-label="工作区导航">
@@ -666,8 +653,10 @@ function App() {
             <label>音轨<select value={track} disabled={!project} onChange={e => setTrack(Number(e.target.value))}>
               {project?.input.audioTracks.map(a => <option key={a.index} value={a.index}>音轨 {a.index + 1} · {a.codec}</option>)}
             </select></label>
-            <label>识别模型<select value={modelId} onChange={e => setModelId(e.target.value)}>
-              <option value="">选择模型</option>{capabilities?.models.map(m => <option key={m.id} value={m.id}>{m.name}{!m.installed || m.issues.length ? ' · 不可用' : ''}</option>)}
+            <label>识别模型<select value={selectedModelId} onChange={e => setSelectedModelId(e.target.value)}>
+              <option value="">{defaultModel ? '比格熊默认 · ' + defaultModel.name : '无唯一的本地默认模型，请选择'}</option>
+              {selectedModelId && !chosen && <option value={selectedModelId} disabled>所选模型已移除，请重新选择</option>}
+              {capabilities?.models.map(m => <option key={m.id} value={m.id}>{m.name}{m.canPrepare ? '' : ' · 不可用'}</option>)}
             </select></label>
             {!!chosen?.issues.length && <p role="status">{chosen.issues.map(issue => modelIssues[issue] ?? issue).join('、')}</p>}
             {needsAsrSetup && <div className="stack">
@@ -678,7 +667,15 @@ function App() {
               {[...new Set(['zh', ...(chosen?.languages ?? [])])].map(lang => <option key={lang} value={lang}>{lang === 'zh' ? '简体中文' : lang}</option>)}
             </select></label>
             <button className="primary" disabled={busy || !canSubmit} onClick={() => void action(async () => {
-              try { await api.submit(projectId, modelId, track, language); } finally { await loadJobs(); setPage(1); }
+              if (!chosen) return;
+              if (!selectedModelId) {
+                const fresh = await api.connect();
+                setCapabilities(fresh);
+                const current = fresh.models.filter(m => m.isDefault);
+                if (fresh.serviceId !== capabilities?.serviceId || current.length !== 1 || current[0].id !== chosen.id)
+                  throw new Error('比格熊默认识别模型已变更，请核对后重新提交');
+              }
+              try { await api.submit(projectId, chosen.id, track, language); } finally { await loadJobs(); setPage(1); }
             })}>开始转写</button>
           </section>
         </div>}

@@ -19,9 +19,9 @@ fn io(e: std::io::Error) -> String {
 
 fn tools() -> Value {
     json!([
-        {"name":"any2text_models","description":"列出比格熊转写模型及语言","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-        {"name":"any2text_start","description":"按文件名逐个转写指定目录第一层音视频，首音轨，生成 文件名.扩展名.srt，不覆盖。目录可用授权根内绝对路径或相对路径，根本身用 .。返回 batchId 后轮询 any2text_status。",
-         "inputSchema":{"type":"object","properties":{"inputDir":{"type":"string","minLength":1},"outputDir":{"type":"string","minLength":1},"modelId":{"type":"string"},"language":{"type":"string","default":"zh"}},"required":["inputDir","outputDir"],"additionalProperties":false}},
+        {"name":"any2text_models","description":"列出比格熊转写模型、语言、默认标记 isDefault 和按需启动能力 canPrepare","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+        {"name":"any2text_start","description":"省略 modelId 跟随比格熊默认识别模型，指定时只用该模型。按文件名逐个转写指定目录第一层音视频，首音轨，生成 文件名.扩展名.srt，不覆盖。目录可用授权根内绝对路径或相对路径，根本身用 .。返回 batchId 后轮询 any2text_status。",
+         "inputSchema":{"type":"object","properties":{"inputDir":{"type":"string","minLength":1},"outputDir":{"type":"string","minLength":1},"modelId":{"type":"string","minLength":1},"language":{"type":"string","default":"zh"}},"required":["inputDir","outputDir"],"additionalProperties":false}},
         {"name":"any2text_status","description":"查询本会话最近一批的进度、输出路径和逐文件错误，running 为 false 时结束。",
          "inputSchema":{"type":"object","properties":{"batchId":{"type":"string"}},"required":["batchId"],"additionalProperties":false}}
     ])
@@ -127,6 +127,9 @@ impl Batch {
             .await?;
         let doc: Transcript = serde_json::from_slice(&fs::read(tmp.path()).map_err(io)?)
             .map_err(|e| e.to_string())?;
+        if doc.provenance["modelConfigId"].as_str() != Some(self.model.as_str()) {
+            return Err("转写结果与批次选定的模型不一致".into());
+        }
         crate::workspace::validate_transcript(&doc, &source)?;
         if doc.segments.is_empty() {
             return Err("未识别到语音".into());
@@ -197,25 +200,10 @@ async fn call(params: &Value, state: State) -> Result<Value> {
     }
     let options: Start = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
     let language = options.language.unwrap_or_else(|| "zh".into());
-    let model = caps
-        .models
-        .iter()
-        .find(|m| {
-            m.installed
-                && m.ready
-                && m.issues.is_empty()
-                && options.model_id.as_ref().is_none_or(|id| id == &m.id)
-                && m.languages.contains(&language)
-                && m.timings
-                    .iter()
-                    .any(|t| matches!(t.as_str(), "unitTimed" | "segmentTimed"))
-        })
-        .ok_or("没有匹配的就绪模型，请检查语言及模型配置")?;
-    let timing = if model.timings.iter().any(|t| t == "unitTimed") {
-        "unitTimed"
-    } else {
-        "segmentTimed"
-    };
+    let (model, timing) = crate::provider::select_asr(
+        &caps.models, options.model_id.as_deref(), &language,
+    )?;
+    let selection = if options.model_id.is_some() { "explicit" } else { "default" };
     let input = directory("ANY2TEXT_INPUT_ROOT", &options.input_dir, false)?;
     let mut paths = Vec::new();
     for entry in fs::read_dir(&input).map_err(io)? {
@@ -259,7 +247,8 @@ async fn call(params: &Value, state: State) -> Result<Value> {
         output_identity: output.canonicalize().map_err(io)?,
         output,
     };
-    let info = json!({"batchId":Uuid::new_v4(),"total":paths.len(),"modelId":model.id,"running":true,"files":[]});
+    let info = json!({"batchId":Uuid::new_v4(),"total":paths.len(),"modelId":model.id,
+        "modelName":model.name,"modelSelection":selection,"timing":timing,"running":true,"files":[]});
     *state.lock().unwrap() = info.clone();
     tauri::async_runtime::spawn(batch.run(paths, state));
     Ok(info)

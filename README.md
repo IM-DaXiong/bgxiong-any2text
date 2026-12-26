@@ -65,6 +65,6 @@ Any2Text 随比格熊一起安装，从比格熊左侧「外挂」启动。组�
 }
 ```
 
-1. 调用 `any2text_models` 查询模型 ID 和语言。默认选首个匹配的就绪模型。
+1. 调用 `any2text_models` 查询模型 ID 和语言。省略 `modelId` 时仅选比格熊标记 `isDefault` 的本地模型，指定时严格匹配该 ID。`canPrepare` 表示可按需准备，`ready` 是当前状态。缺少默认、资源不齐或语言与时间戳不支持时返回错误，不改选其他模型。批次回执给出 `modelId`、`modelName`、`modelSelection` 和 `timing`。
 2. 调用 `any2text_start`，例如 `{"inputDir":"访谈","outputDir":"第一期","language":"zh"}`。可加 `modelId`。路径支持授权范围内的绝对路径或相对路径，根目录用 `.`。可新建最后一级输出目录。按文件名逐个处理首层音视频第一条音轨，默认中文。支持 WAV、MP3、M4A、MP4、MOV、MKV、AVI、WebM、AAC、FLAC、OGG。
 3. 保持同一 stdio 会话，用返回的 `batchId` 调用 `any2text_status` 直到 `running=false`。检查 `files` 的 saved、failed 和 skipped，失败看 error。输出如 `第一期/采访.mp4.srt`。同名目标已存在则跳过，不检查其内容。当前进程仅保留最近一批，退出后无自动续跑，可重新提交同目录。服务端已提交的任务可能继续运行。

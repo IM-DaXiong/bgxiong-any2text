@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as out, subprocess.Popen(
     assert rpc("initialize", protocolVersion="2025-11-25")["capabilities"] == {"tools": {}}
     assert len(rpc("tools/list")["tools"]) == 3
     models = tool("models")
-    model = next(m for m in models if m["name"] == "Whisper-tiny" and m["ready"])
+    model = next(m for m in models if m["name"] == "Whisper-tiny" and m["canPrepare"])
     options = dict(inputDir=".", outputDir="字幕", language="en", modelId=model["id"])
     tool("start", True, **{**options, "inputDir": ".."})
     tool("start", True, **{**options, "outputDir": ".."})

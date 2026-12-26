@@ -157,7 +157,7 @@ def record_resources(registry, host_data, output):
 def run(args):
     args.output.mkdir(parents=True, exist_ok=False)
     bridge = Bridge(args.registry, schema=args.schema)
-    model = next(m for m in bridge.capabilities["models"] if m["name"] == args.model and m["installed"] and m["ready"])
+    model = next(m for m in bridge.capabilities["models"] if m["name"] == args.model and m["canPrepare"])
     assert "zh" in model["languages"] and "segmentTimed" in model["timings"]
     evidence = {"service": bridge.capabilities, "checks": []}
     evidence_path = args.output / "results.json"

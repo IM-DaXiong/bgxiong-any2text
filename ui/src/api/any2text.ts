@@ -11,6 +11,9 @@ export interface Model {
   name: string;
   languages: string[];
   timings: string[];
+  isDefault: boolean;
+  canPrepare: boolean;
+  inferenceReady: boolean;
   installed: boolean;
   ready: boolean;
   issues: string[];

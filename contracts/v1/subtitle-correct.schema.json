@@ -21,11 +21,12 @@
     },
     "model": {
       "type": "object", "additionalProperties": false,
-      "required": ["id", "name", "languages", "timings", "installed", "ready", "inferenceReady", "issues"],
+      "required": ["id", "name", "languages", "timings", "isDefault", "canPrepare", "installed", "ready", "inferenceReady", "issues"],
       "properties": {
         "id": { "$ref": "#/$defs/reference" }, "name": { "type": "string" },
         "languages": { "type": "array", "items": { "type": "string" } },
         "timings": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/timing" } },
+        "isDefault": { "type": "boolean" }, "canPrepare": { "type": "boolean" },
         "installed": { "type": "boolean" }, "ready": { "type": "boolean" }, "inferenceReady": { "type": "boolean" },
         "issues": { "type": "array", "items": { "type": "string" } }
       }

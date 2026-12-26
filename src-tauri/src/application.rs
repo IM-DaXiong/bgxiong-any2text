@@ -246,27 +246,9 @@ pub async fn submit_transcription(
     if caps.service_id != project.service_id || caps.provider_id != project.provider_id {
         return Err("请连接该素材所属的服务实例".into());
     }
-    let timing = if caps.models.iter().any(|m| m.id == model_config_id && m.timings.iter().any(|t| t == "unitTimed")) {
-        "unitTimed"
-    } else { "segmentTimed" };
-    let eligible = caps.models.iter().any(|model| {
-        model.id == model_config_id
-            && model.installed
-            && model.issues.is_empty()
-            && model.timings.iter().any(|t| t == timing)
-            && model
-                .languages
-                .iter()
-                .any(|supported| supported == &language)
-    });
-    if !eligible
-        || !project
-            .input
-            .audio_tracks
-            .iter()
-            .any(|track| track.index == audio_track)
-    {
-        return Err("请选择可用的模型、语言和音轨".into());
+    let (_, timing) = crate::provider::select_asr(&caps.models, Some(&model_config_id), &language)?;
+    if !project.input.audio_tracks.iter().any(|track| track.index == audio_track) {
+        return Err("请选择可用的音轨".into());
     }
     let request = Request {
         client_request_id: Uuid::new_v4(),
