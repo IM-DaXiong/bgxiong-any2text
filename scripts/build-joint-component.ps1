@@ -7,6 +7,9 @@ $source = (& git -C $root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the Any2Text source revision.' }
 Push-Location $root
 try {
+    # npm ci can reuse the old cached tarball when a file: dependency keeps its name.
+    & node -e "const fs=require('node:fs'), crypto=require('node:crypto'); const name='@bgxiong/standalone-chrome'; const ref=require('./package.json').dependencies[name]; const lock=require('./package-lock.json').packages['node_modules/'+name]; const integrity='sha512-'+crypto.createHash('sha512').update(fs.readFileSync(ref.slice(5))).digest('base64'); if(lock.resolved!==ref || lock.integrity!==integrity) throw Error('Run npm install --package-lock-only ./'+ref.slice(5)+' after refreshing shared chrome');"
+    if ($LASTEXITCODE -ne 0) { throw 'Any2Text shared chrome archive and npm lock differ.' }
     $hostRoot = Join-Path (Split-Path -Parent $root) 'bgxiong-ai-story'
     if (Test-Path -LiteralPath (Join-Path $hostRoot 'ui/src/theme/themeRegistry.ts')) {
         & node scripts/sync-bigbear-theme.mjs --check
