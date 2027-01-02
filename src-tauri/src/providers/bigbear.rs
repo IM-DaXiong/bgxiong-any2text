@@ -85,11 +85,15 @@ impl BigBear {
         }
         let base = registry_base.join("any2text/").map_err(|e| e.to_string())?;
         let install_token = registry.install_token.ok_or("比格熊 Bridge 未启用配对")?;
+        let mut session_body = json!({"clientKey":self.client_key});
+        if let Some(grant) = desktop_subtitle_grant()? {
+            session_body["desktopSubtitleGrant"] = json!(grant);
+        }
         let session: SessionReceipt = decode(
             self.client
                 .post(join(&base, "session")?)
                 .bearer_auth(install_token)
-                .json(&json!({"clientKey":self.client_key}))
+                .json(&session_body)
                 .send()
                 .await
                 .map_err(network)?,
@@ -126,6 +130,20 @@ impl BigBear {
         };
         *current = Some(connection.clone());
         Ok(connection)
+    }
+}
+
+fn desktop_subtitle_grant() -> Result<Option<String>, String> {
+    match std::env::var("MANDUO_SUBTITLE_GRANT") {
+        Err(_) => Ok(None),
+        Ok(grant) => {
+            let grant = grant.trim().to_ascii_lowercase();
+            if grant.len() == 64 && grant.bytes().all(|b| b.is_ascii_hexdigit()) {
+                Ok(Some(grant))
+            } else {
+                Err("桌面字幕授权无效，请重新打开比格熊后再试".into())
+            }
+        }
     }
 }
 

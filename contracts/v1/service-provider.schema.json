@@ -9,7 +9,7 @@
     "timing": { "enum": ["segmentTimed", "unitTimed"] },
     "sessionRequest": {
       "type": "object", "additionalProperties": false, "required": ["clientKey"],
-      "properties": { "clientKey": { "$ref": "#/$defs/digest" } }
+      "properties": { "clientKey": { "$ref": "#/$defs/digest" }, "desktopSubtitleGrant": { "$ref": "#/$defs/digest" } }
     },
     "session": {
       "type": "object", "additionalProperties": false, "required": ["sessionToken", "expiresAt", "endpointInstance"],
@@ -28,7 +28,9 @@
         "timings": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/timing" } },
         "isDefault": { "type": "boolean" }, "canPrepare": { "type": "boolean" },
         "installed": { "type": "boolean" }, "ready": { "type": "boolean" }, "inferenceReady": { "type": "boolean" },
-        "issues": { "type": "array", "items": { "type": "string" } }
+        "issues": { "type": "array", "items": { "type": "string" } },
+        "location": { "enum": ["local", "cloud"] }, "runtimeScope": { "enum": ["local", "cloud"] },
+        "configRevision": { "type": "string", "minLength": 1, "maxLength": 256 }
       }
     },
     "capabilities": {

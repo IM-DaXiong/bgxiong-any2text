@@ -37,6 +37,12 @@ pub struct Model {
     pub ready: bool,
     pub inference_ready: bool,
     pub issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_revision: Option<String>,
 }
 
 /// Resolve a single authorized model before importing any media.
